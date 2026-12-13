@@ -1,0 +1,71 @@
+{
+  "name": "videolenta",
+  "productName": "Видеолента",
+  "version": "1.1.0",
+  "description": "Общая лента видео",
+  "author": "Видеолента",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64"
+  },
+  "build": {
+    "appId": "app.videolenta.desktop",
+    "productName": "Видеолента",
+    "executableName": "Videolenta",
+    "npmRebuild": false,
+    "compression": "maximum",
+    "electronLanguages": ["ru", "en-US"],
+    "asar": true,
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "unicode": true,
+      "installerLanguages": [
+        "ru_RU",
+        "en_US"
+      ],
+      "displayLanguageSelector": false,
+      "shortcutName": "Видеолента",
+      "uninstallDisplayName": "Видеолента",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "Videolenta-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Videolenta-${version}-Portable.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

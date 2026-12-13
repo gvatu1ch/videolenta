@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; img-src 'self' data: blob: http: https:; media-src blob: http: https:; style-src 'self'; script-src 'self'; connect-src http: https:;"
+  />
+  <title>Видеолента</title>
+  <link rel="icon" href="icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="rail">
+      <img class="logo" src="icon.png" alt="Видеолента" />
+      <nav class="rail-nav" aria-label="Разделы">
+        <button id="nav-reels" class="rail-btn active" type="button" aria-label="Лента">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="18" rx="2"></rect><path d="M10 7h4M10 17h4"></path></svg>
+          <span>Лента</span>
+        </button>
+        <button id="nav-grid" class="rail-btn" type="button" aria-label="Обзор">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>
+          <span>Обзор</span>
+        </button>
+        <button id="nav-upload" class="rail-btn" type="button" aria-label="Загрузить">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V5"></path><path d="M7 9l5-5 5 5"></path><path d="M5 19h14"></path></svg>
+          <span>Загрузить</span>
+        </button>
+        <button id="nav-me" class="rail-btn" type="button" aria-label="Мой профиль">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.2"></circle><path d="M5 19.2c1.4-3 3.8-4.4 7-4.4s5.6 1.4 7 4.4"></path></svg>
+          <span>Профиль</span>
+        </button>
+        <button id="nav-settings" class="rail-btn" type="button" aria-label="Настройки">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"></path></svg>
+          <span>Настройки</span>
+        </button>
+      </nav>
+      <div class="rail-foot">
+        <span id="conn-dot" class="dot" title="Нет связи"></span>
+        <button id="nick-btn" class="nick" type="button" title="Ник">?</button>
+      </div>
+    </aside>
+
+    <section class="main">
+      <div id="screen-reels" class="screen">
+        <div class="reel-modes" role="tablist" aria-label="Порядок ленты">
+          <button id="mode-new" class="mode-btn active" type="button">Новые</button>
+          <button id="mode-foryou" class="mode-btn" type="button">Для вас</button>
+          <button id="reel-unscope" class="mode-btn" type="button" hidden>Вся лента</button>
+        </div>
+        <div id="reel-scroller" class="reel-scroller" tabindex="0"></div>
+        <div id="reel-empty" class="empty reel-empty" hidden>
+          <h2>Пока пусто</h2>
+          <p>Загрузите первый ролик — он откроется здесь на весь экран.</p>
+          <button id="reel-upload" class="btn primary" type="button">Загрузить видео</button>
+        </div>
+      </div>
+
+      <div id="screen-grid" class="screen screen-scroll" hidden>
+      <header class="head">
+        <div class="titles">
+          <p class="eyebrow">Общая лента</p>
+          <h1>Видеолента</h1>
+        </div>
+        <div class="head-tools">
+          <label class="search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l5 5"></path></svg>
+            <span class="sr">Поиск</span>
+            <input id="search" type="search" placeholder="Поиск по названию или нику" autocomplete="off" />
+          </label>
+          <button id="refresh" class="btn ghost" type="button">Обновить</button>
+        </div>
+      </header>
+
+      <p id="banner" class="banner" hidden></p>
+      <p id="count" class="count"></p>
+
+      <div id="skeleton" class="grid" aria-hidden="true">
+        <div class="skel"></div><div class="skel"></div><div class="skel"></div>
+        <div class="skel"></div><div class="skel"></div><div class="skel"></div>
+      </div>
+      <div id="grid" class="grid"></div>
+      <div id="nomatch" class="empty" hidden>
+        <h2>Ничего не нашлось</h2>
+        <p>Попробуйте другое слово или сбросьте поиск.</p>
+      </div>
+      <div id="empty" class="empty" hidden>
+        <div class="empty-mark" aria-hidden="true"></div>
+        <h2>Пока пусто</h2>
+        <p>Перетащите видео в окно или нажмите «Загрузить». Ролик увидят все, у кого открыта Видеолента.</p>
+        <button id="empty-upload" class="btn primary" type="button">Загрузить видео</button>
+      </div>
+      <div id="offline" class="empty" hidden>
+        <h2>Нет связи с сервером</h2>
+        <p id="offline-text">Проверьте адрес в настройках. Бесплатный Render после паузы просыпается около минуты.</p>
+        <div class="row-actions">
+          <button id="retry" class="btn primary" type="button">Повторить</button>
+          <button id="offline-settings" class="btn ghost" type="button">Настройки</button>
+        </div>
+      </div>
+      </div>
+
+      <div id="screen-profile" class="screen screen-scroll" hidden>
+        <button id="profile-back" class="btn ghost" type="button">Назад</button>
+        <div id="profile-card" class="profile-card"></div>
+        <div id="profile-grid" class="grid"></div>
+      </div>
+
+      <div id="screen-me" class="screen screen-scroll" hidden>
+        <header class="head">
+          <div class="titles">
+            <p class="eyebrow">Это видят все</p>
+            <h1>Мой профиль</h1>
+          </div>
+        </header>
+        <form id="me-form" class="me-form">
+          <label class="avatar-pick">
+            <img id="me-avatar" alt="" hidden />
+            <span id="me-letter" class="avatar-letter big">?</span>
+            <input id="me-file" type="file" accept="image/jpeg,image/png,image/webp" />
+            <span>Сменить аватар</span>
+          </label>
+          <label class="field">
+            <span>Ник</span>
+            <input id="me-nick" type="text" maxlength="40" required placeholder="Например, Маша" />
+          </label>
+          <label class="field">
+            <span>Коротко о себе</span>
+            <textarea id="me-bio" maxlength="280" rows="3" placeholder="Необязательно"></textarea>
+          </label>
+          <p id="me-stats" class="hint"></p>
+          <p id="me-error" class="form-error" hidden></p>
+          <div class="sheet-actions">
+            <button class="btn primary" type="submit">Сохранить профиль</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <p id="toast" class="toast" hidden></p>
+
+  <div id="drop" class="drop" hidden>
+    <div class="drop-card">
+      <strong>Отпустите, чтобы добавить видео</strong>
+      <span>MP4, WebM, MOV или OGV</span>
+    </div>
+  </div>
+
+  <video id="grabber" class="grabber" muted playsinline preload="auto"></video>
+
+  <dialog id="upload-dialog">
+    <form id="upload-form" class="sheet">
+      <div class="sheet-head">
+        <h2>Новое видео</h2>
+        <button class="icon-x" type="button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <label class="pick" id="pick">
+        <input id="file" type="file" accept="video/mp4,video/webm,video/quicktime,video/ogg,.mp4,.m4v,.webm,.mov,.ogv,.ogg" />
+        <span id="pick-label">Выберите файл или перетащите его в окно</span>
+      </label>
+      <img id="preview" class="preview" alt="Превью ролика" hidden />
+      <label class="field">
+        <span>Название</span>
+        <input id="title" type="text" maxlength="140" required placeholder="Как назвать ролик" />
+      </label>
+      <label class="field">
+        <span>Ваш ник</span>
+        <input id="nickname" type="text" maxlength="40" required placeholder="Как вас подписать" />
+      </label>
+      <div id="progress-wrap" class="progress-wrap" hidden>
+        <progress id="progress" max="100" value="0"></progress>
+        <p id="progress-text" aria-live="polite">0%</p>
+      </div>
+      <p id="upload-error" class="form-error" hidden></p>
+      <div class="sheet-actions">
+        <button class="btn ghost" type="button" data-close>Отмена</button>
+        <button class="btn primary" id="publish" type="submit">Опубликовать</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog">
+    <form id="settings-form" class="sheet">
+      <div class="sheet-head">
+        <h2>Настройки</h2>
+        <button class="icon-x" type="button" data-close aria-label="Закрыть">×</button>
+      </div>
+      <label class="field">
+        <span>Адрес сервера</span>
+        <input id="server-url" type="url" required placeholder="https://videolenta.onrender.com" spellcheck="false" />
+      </label>
+      <p class="hint">После деплоя на Render вставьте адрес вида https://имя.onrender.com. Рядом на этом компьютере сервер обычно доступен как http://127.0.0.1:3000. Ник, аватар и био задаются во вкладке «Профиль».</p>
+      <label class="field">
+        <span>Ключ загрузки</span>
+        <span class="key-row">
+          <input id="settings-key" type="password" maxlength="200" autocomplete="off" placeholder="Если сервер его требует" />
+          <button id="toggle-key" class="btn ghost tiny" type="button">Показать</button>
+        </span>
+      </label>
+      <p id="key-hint" class="hint"></p>
+      <p id="settings-msg" class="form-msg" hidden></p>
+      <div class="sheet-actions">
+        <button id="check-btn" class="btn ghost" type="button">Проверить соединение</button>
+        <button class="btn primary" type="submit">Сохранить</button>
+      </div>
+      <p id="version" class="version"></p>
+    </form>
+  </dialog>
+
+  <dialog id="player-dialog" class="player-dialog">
+    <div class="sheet player-sheet">
+      <button class="icon-x player-x" type="button" data-close aria-label="Закрыть">×</button>
+      <div class="stage">
+        <video id="player" controls playsinline></video>
+      </div>
+      <div class="player-meta">
+        <h2 id="player-title"></h2>
+        <p id="player-sub"></p>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
