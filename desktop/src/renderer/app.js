@@ -11,7 +11,7 @@ const scroller = $('reel-scroller');
 
 const state = {
   settings: {
-    serverUrl: 'https://videolenta.onrender.com',
+    serverUrl: 'https://videolenta-gvatu.onrender.com',
     nickname: '',
     uploadKey: '',
     muted: false,
@@ -53,24 +53,36 @@ function browserBridge() {
   }
   function ensure() {
     const saved = read();
+    const previous = String(saved.serverUrl || '').trim().replace(/\/+$/, '');
+    const serverUrl = !previous || previous.toLowerCase() === 'https://videolenta.onrender.com'
+      ? 'https://videolenta-gvatu.onrender.com'
+      : previous;
+    let dirty = serverUrl !== previous;
     if (!/^[0-9a-f-]{36}$/i.test(saved.deviceId || '')) {
       saved.deviceId = crypto.randomUUID();
+      dirty = true;
+    }
+    if (dirty) {
+      saved.serverUrl = serverUrl;
       localStorage.setItem(key, JSON.stringify(saved));
     }
     return {
-      serverUrl: saved.serverUrl || 'https://videolenta.onrender.com',
+      serverUrl,
       nickname: saved.nickname || '',
       uploadKey: saved.uploadKey || '',
       muted: Boolean(saved.muted),
       deviceId: saved.deviceId,
-      version: '1.1.0',
+      version: '1.1.1',
     };
   }
   return {
     async getSettings() { return ensure(); },
     async setSettings(next) {
       const current = ensure();
-      const serverUrl = String(next.serverUrl || current.serverUrl).trim().replace(/\/+$/, '');
+      let serverUrl = String(next.serverUrl || current.serverUrl).trim().replace(/\/+$/, '');
+      if (serverUrl.toLowerCase() === 'https://videolenta.onrender.com') {
+        serverUrl = 'https://videolenta-gvatu.onrender.com';
+      }
       if (!/^https?:\/\/\S+$/i.test(serverUrl)) {
         return { ok: false, error: 'Адрес должен начинаться с http:// или https://' };
       }
@@ -80,7 +92,7 @@ function browserBridge() {
         uploadKey: String(next.uploadKey ?? current.uploadKey).trim().slice(0, 200),
         muted: typeof next.muted === 'boolean' ? next.muted : current.muted,
         deviceId: current.deviceId,
-        version: '1.1.0',
+        version: '1.1.1',
       };
       localStorage.setItem(key, JSON.stringify(settings));
       return { ok: true, settings };
@@ -358,8 +370,12 @@ function renderReels() {
   if (!videos.length) {
     const title = $('reel-empty').querySelector('h2');
     const text = $('reel-empty').querySelector('p');
-    title.textContent = state.error ? 'Нет связи с сервером' : 'Пока пусто';
-    text.textContent = state.error || 'Загрузите первый ролик — он откроется здесь на весь экран.';
+    title.textContent = state.waking
+      ? 'Сервер просыпается…'
+      : (state.error ? 'Нет связи с сервером' : 'Пока пусто');
+    text.textContent = state.waking
+      ? 'Бесплатный Render после паузы поднимается около минуты. Запрос повторяется сам.'
+      : (state.error || 'Загрузите первый ролик — он откроется здесь на весь экран.');
     pauseAllReels();
     return;
   }
@@ -632,28 +648,65 @@ async function saveMe(event) {
   }
 }
 
-async function fetchJson(url, timeoutMs = 70000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const slow = setTimeout(() => {
-    setBanner('Ждём ответ. Бесплатный сервис Render мог уснуть — просыпается около минуты.', 'info');
-    setConn('wait');
-  }, 2500);
-  try {
-    const response = await fetch(url, { signal: controller.signal, cache: 'no-store' });
-    const text = await response.text();
-    let body = null;
-    try { body = text ? JSON.parse(text) : null; } catch { body = null; }
-    if (!response.ok) throw new Error(body?.error || `Сервер ответил ${response.status}`);
-    if (!body) throw new Error('Сервер прислал непонятный ответ');
-    return body;
-  } catch (error) {
-    if (error.name === 'AbortError') throw new Error('Сервер не ответил вовремя');
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    clearTimeout(slow);
+function setWaking(on) {
+  state.waking = on;
+  const bar = $('waking');
+  if (bar) bar.hidden = !on;
+  if (on) setConn('wait');
+  const empty = $('reel-empty');
+  if (!empty || state.videos.length) return;
+  empty.hidden = false;
+  empty.querySelector('h2').textContent = on
+    ? 'Сервер просыпается…'
+    : (state.error ? 'Нет связи с сервером' : 'Пока пусто');
+  empty.querySelector('p').textContent = on
+    ? 'Бесплатный Render после паузы поднимается около минуты. Запрос повторяется сам.'
+    : (state.error || 'Загрузите первый ролик — он откроется здесь на весь экран.');
+}
+
+async function fetchJson(url) {
+  const attempts = 6;
+  const timeoutMs = 60000;
+  let lastError = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const slow = setTimeout(() => setWaking(true), attempt === 1 ? 1200 : 0);
+    if (attempt > 1) setWaking(true);
+    try {
+      const response = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+      const text = await response.text();
+      let body = null;
+      try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+      const waking = response.status === 502 || response.status === 503 || response.status === 504
+        || (body == null && response.status >= 500);
+      if (waking) {
+        const error = new Error('Сервер просыпается…');
+        error.wake = true;
+        throw error;
+      }
+      if (!response.ok) throw new Error(body?.error || `Сервер ответил ${response.status}`);
+      if (!body) throw new Error('Сервер прислал непонятный ответ');
+      setWaking(false);
+      return body;
+    } catch (error) {
+      lastError = error;
+      const retry = error.wake || error.name === 'AbortError' || error instanceof TypeError;
+      if (!retry || attempt === attempts) {
+        setWaking(false);
+        if (error.name === 'AbortError' || error.wake) {
+          throw new Error('Сервер так и не проснулся. Проверьте адрес и нажмите «Обновить».');
+        }
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(slow);
+    }
   }
+  setWaking(false);
+  throw lastError || new Error('Сервер так и не проснулся. Проверьте адрес и нажмите «Обновить».');
 }
 
 async function loadVideos() {
@@ -671,10 +724,10 @@ async function loadVideos() {
     return;
   }
   try {
-    const health = await fetchJson(api('/health'), 70000);
+    const health = await fetchJson(api('/health'));
     state.health = health;
     setConn('ok');
-    const data = await fetchJson(api(`/api/videos?deviceId=${encodeURIComponent(state.settings.deviceId)}`), 70000);
+    const data = await fetchJson(api(`/api/videos?deviceId=${encodeURIComponent(state.settings.deviceId)}`));
     state.videos = Array.isArray(data.videos) ? data.videos : [];
     state.error = '';
     if (state.highlightId) {
@@ -686,7 +739,7 @@ async function loadVideos() {
     else setBanner('');
     await refreshOwnProfile();
   } catch (error) {
-    state.error = `${error.message || 'Не удалось связаться с сервером'} Проверьте адрес. Бесплатный Render после паузы просыпается около минуты.`;
+    state.error = error.message || 'Не удалось связаться с сервером. Проверьте адрес и нажмите «Обновить».';
     setConn('down');
     setBanner('');
   } finally {
@@ -929,7 +982,7 @@ async function checkConnection() {
   message.className = 'form-msg';
   message.textContent = 'Проверяем…';
   try {
-    const health = await fetchJson(`${url}/health`, 70000);
+    const health = await fetchJson(`${url}/health`);
     state.health = health;
     const key = health.uploadKeyRequired ? ' Ключ загрузки нужен.' : ' Ключ загрузки не нужен.';
     message.textContent = `Связь есть. Хранилище: ${health.storage === 's3' ? 'S3' : 'диск'}.${key}`;

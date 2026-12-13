@@ -7,8 +7,18 @@ const pkg = require('../package.json');
 
 const DEVICE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const OLD_SERVER = 'https://videolenta.onrender.com';
+const NEW_SERVER = 'https://videolenta-gvatu.onrender.com';
+
+function canonicalServer(value) {
+  const trimmed = String(value || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return NEW_SERVER;
+  if (trimmed.toLowerCase() === OLD_SERVER) return NEW_SERVER;
+  return trimmed;
+}
+
 const defaults = {
-  serverUrl: 'https://videolenta.onrender.com',
+  serverUrl: NEW_SERVER,
   nickname: '',
   uploadKey: '',
   muted: false,
@@ -32,15 +42,16 @@ function readSettings() {
   }
   const deviceId = DEVICE_RE.test(parsed.deviceId) ? parsed.deviceId : randomUUID();
   const settings = {
-    serverUrl: typeof parsed.serverUrl === 'string' && parsed.serverUrl
-      ? parsed.serverUrl
-      : defaults.serverUrl,
+    serverUrl: canonicalServer(parsed.serverUrl),
     nickname: typeof parsed.nickname === 'string' ? parsed.nickname.slice(0, 40) : '',
     uploadKey: typeof parsed.uploadKey === 'string' ? parsed.uploadKey.slice(0, 200) : '',
     muted: Boolean(parsed.muted),
     deviceId,
   };
-  if (parsed.deviceId !== deviceId) writeSettings(settings);
+  const savedUrl = typeof parsed.serverUrl === 'string' ? parsed.serverUrl.trim().replace(/\/+$/, '') : '';
+  if (parsed.deviceId !== deviceId || savedUrl.toLowerCase() === OLD_SERVER || !savedUrl) {
+    writeSettings(settings);
+  }
   return settings;
 }
 
@@ -84,10 +95,11 @@ function createWindow() {
 ipcMain.handle('settings:get', () => ({ ...readSettings(), version: pkg.version }));
 
 ipcMain.handle('settings:set', (_event, incoming) => {
-  const serverUrl = normalizeUrl(incoming?.serverUrl);
-  if (!serverUrl) {
+  const normalized = normalizeUrl(incoming?.serverUrl);
+  if (!normalized) {
     return { ok: false, error: 'Адрес должен начинаться с http:// или https://' };
   }
+  const serverUrl = canonicalServer(normalized);
   const current = readSettings();
   const next = {
     serverUrl,

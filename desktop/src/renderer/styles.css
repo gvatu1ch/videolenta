@@ -178,6 +178,15 @@ button { cursor: pointer; }
   flex-direction: column;
 }
 
+.waking {
+  margin: 0;
+  padding: 10px 18px;
+  text-align: center;
+  background: rgba(255, 177, 90, 0.16);
+  color: #ffe0bf;
+  font-weight: 700;
+}
+
 .screen {
   position: relative;
   flex: 1;
