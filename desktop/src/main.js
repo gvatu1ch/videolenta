@@ -91,7 +91,7 @@ function createWindow() {
     height: 840,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: '#090a0d',
+    backgroundColor: '#101010',
     title: 'МяуТап',
     autoHideMenuBar: true,
     show: false,

@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 const uploadDialog = $('upload-dialog');
 const grabber = $('grabber');
 const scroller = $('reel-scroller');
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const BANNERS = ['#ff5a36', '#7c5cff', '#3dd6c6', '#f5b942', '#5aa6ff', '#ef5da8'];
 
 const state = {
@@ -397,7 +397,6 @@ function slideHtml(video) {
           <button type="button" data-action="comments" aria-label="Комментарии"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.4h10.2A2.6 2.6 0 0 1 19.8 8v6.1a2.6 2.6 0 0 1-2.6 2.6H10l-3.8 3.2V16.7H7A2.6 2.6 0 0 1 4.4 14.1V8A2.6 2.6 0 0 1 7 5.4z"/></svg></button>
           <button type="button" data-action="share" aria-label="Репост"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 4.8 19.6 10.4 13.2 16"/><path d="M19.2 10.4H9.6A5.2 5.2 0 0 0 4.4 15.6V19.2"/></svg></button>
           <button type="button" data-action="mute" aria-label="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.4 9.2h3L12 5.4v13.2l-4.6-3.8h-3A1 1 0 0 1 3.2 13.8v-3.6a1 1 0 0 1 1.2-1z"/><path data-wave d="M16 8.6a4.4 4.4 0 0 1 0 6.8"/><path data-wave d="M18.2 6.4a7.2 7.2 0 0 1 0 11.2"/></svg></button>
-          <input class="reel-volume" type="range" min="0" max="100" value="${Math.round((state.settings.volume ?? 1) * 100)}" aria-label="Громкость" />
         </div>
         <div class="reel-caption">
           <button type="button" class="reel-nick" data-action="profile">@${esc(video.nickname)}</button>
@@ -672,25 +671,18 @@ async function openProfile({ profileId, nickname }) {
     ? `<button type="button" class="btn primary" id="follow-btn" data-id="${esc(profile.id)}" data-on="${profile.followed ? '1' : '0'}">${profile.followed ? 'Отписаться' : 'Подписаться'}</button>`
     : (mine ? '<button type="button" class="btn primary" id="profile-edit">Редактировать профиль</button>' : '');
   const banner = profile.banner || '#ff5a36';
-  $('profile-card').className = 'profile-card';
-  $('profile-card').innerHTML = `<div class="profile-hero" style="--banner:${esc(banner)}">
-      <div class="profile-banner"></div>
-      <div class="profile-top">
-        <div class="profile-avatar-wrap">${avatar}</div>
-        <div class="profile-id">
-          <h2>${esc(profile.displayName || profile.nickname)}${badge}</h2>
-          <p class="handle">@${esc(profile.nickname)}</p>
-          ${follow}
-        </div>
-      </div>
-      <p class="profile-bio">${esc(profile.bio || 'Пока без описания')}</p>
-      <div class="profile-stats">
-        <div><strong>${esc(formatCount(profile.videoCount || 0))}</strong><span>${esc(videosLabel(profile.videoCount || 0))}</span></div>
-        <div><strong>${esc(formatCount(profile.likeCount || 0))}</strong><span>лайки</span></div>
-        <div><strong>${esc(formatCount(profile.followers || 0))}</strong><span>подписчики</span></div>
-        <div><strong>${esc(formatCount(profile.following || 0))}</strong><span>подписки</span></div>
-      </div>
-    </div>`;
+  const shown = profile.displayName || profile.nickname || 'Без ника';
+  $('profile-card').className = 'profile-card tiktok';
+  $('profile-card').style.setProperty('--banner', banner);
+  $('profile-card').innerHTML = `<div class="tiktok-banner" style="--banner:${esc(banner)}"></div>
+    <div class="tiktok-head">${avatar}<h2>${esc(shown)}${badge}</h2><p class="handle">@${esc(profile.nickname || '')}</p></div>
+    <div class="tiktok-stats">
+      <div><strong>${esc(formatCount(profile.following || 0))}</strong><span>подписки</span></div>
+      <div><strong>${esc(formatCount(profile.followers || 0))}</strong><span>подписчики</span></div>
+      <div><strong>${esc(formatCount(profile.likeCount || 0))}</strong><span>лайки</span></div>
+    </div>
+    <p>${esc(profile.bio || 'Без описания')}</p>
+    ${follow}`;
   $('profile-grid').innerHTML = videos.map((video) => {
     const thumb = video.hasThumbnail && video.thumbnailUrl
       ? `<img src="${esc(api(video.thumbnailUrl))}" alt="" />`
@@ -1105,6 +1097,7 @@ function openSettings(tab) {
   fillPlayerPrefs();
   showSettingsTab(tab || (state.account ? 'profile' : 'player'));
   showScreen('settings');
+  loadInbox();
 }
 
 async function saveSettings(event) {
