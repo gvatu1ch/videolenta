@@ -16,8 +16,14 @@ const state = {
     uploadKey: '',
     muted: false,
     deviceId: '',
-    version: '1.1.0',
+    version: '1.2.6',
+    authToken: '',
+    guest: false,
   },
+  account: null,
+  authMode: 'login',
+  shareVideo: null,
+  commentVideo: null,
   serverOverride: new URLSearchParams(location.search).get('server'),
   videos: [],
   query: '',
@@ -72,7 +78,9 @@ function browserBridge() {
       uploadKey: saved.uploadKey || '',
       muted: Boolean(saved.muted),
       deviceId: saved.deviceId,
-      version: '1.1.1',
+      authToken: /^[a-f0-9]{64}$/i.test(saved.authToken || '') ? saved.authToken : '',
+      guest: Boolean(saved.guest),
+      version: '1.2.6',
     };
   }
   return {
@@ -86,13 +94,18 @@ function browserBridge() {
       if (!/^https?:\/\/\S+$/i.test(serverUrl)) {
         return { ok: false, error: 'Адрес должен начинаться с http:// или https://' };
       }
+      const token = next.authToken === ''
+        ? ''
+        : (/^[a-f0-9]{64}$/i.test(next.authToken || '') ? next.authToken : current.authToken);
       const settings = {
         serverUrl,
         nickname: String(next.nickname ?? current.nickname).trim().slice(0, 40),
         uploadKey: String(next.uploadKey ?? current.uploadKey).trim().slice(0, 200),
         muted: typeof next.muted === 'boolean' ? next.muted : current.muted,
+        authToken: token,
+        guest: typeof next.guest === 'boolean' ? next.guest : current.guest,
         deviceId: current.deviceId,
-        version: '1.1.1',
+        version: '1.2.6',
       };
       localStorage.setItem(key, JSON.stringify(settings));
       return { ok: true, settings };
@@ -102,6 +115,17 @@ function browserBridge() {
       return true;
     },
   };
+}
+
+function actorId() {
+  return state.account?.id || state.settings.deviceId;
+}
+
+function authHeaders(extra) {
+  const headers = { ...(extra || {}) };
+  if (state.settings.authToken) headers.Authorization = `Bearer ${state.settings.authToken}`;
+  if (state.settings.uploadKey) headers['X-Upload-Key'] = state.settings.uploadKey;
+  return headers;
 }
 
 function serverUrl() {
@@ -327,7 +351,7 @@ function renderGrid() {
 }
 
 function heartSvg() {
-  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2 4 4 0 0 1 7 2c0 4.6-7 9-7 9z"></path></svg>';
+  return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19.6S5.4 15.4 5.4 10.7C5.4 8.5 7.1 6.8 9.2 6.8c1.2 0 2.3.6 2.8 1.6.5-1 1.6-1.6 2.8-1.6 2.1 0 3.8 1.7 3.8 3.9 0 4.7-6.6 8.9-6.6 8.9z"/></svg>';
 }
 
 function slideHtml(video) {
@@ -340,15 +364,16 @@ function slideHtml(video) {
     <div class="reel-stage">
       <div class="reel-frame">
         <video class="reel-video" playsinline loop preload="metadata"></video>
-        <div class="reel-play" hidden aria-hidden="true">▶</div>
+        <div class="reel-play" aria-hidden="true"><svg class="mark-play" viewBox="0 0 24 24"><path d="M8.7 6.2v11.6L18.6 12z"/></svg><svg class="mark-pause" viewBox="0 0 24 24" hidden><rect x="7.2" y="6.4" width="3.2" height="11.2" rx="0.4"/><rect x="13.6" y="6.4" width="3.2" height="11.2" rx="0.4"/></svg></div>
         <div class="reel-actions">
           <button type="button" data-action="profile" aria-label="Профиль ${esc(video.nickname)}">${avatar}</button>
           <button type="button" data-action="like" class="${video.liked ? 'liked' : ''}" aria-label="Нравится">${heartSvg()}</button>
           <span class="reel-count" data-likes>${esc(formatCount(video.likes))}</span>
-          <span class="reel-eye" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z"></path><circle cx="12" cy="12" r="2.5"></circle></svg></span>
+          <span class="reel-eye" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2.4 12S6 6.6 12 6.6 21.6 12 21.6 12 18 17.4 12 17.4 2.4 12 2.4 12z"/><circle cx="12" cy="12" r="2.3"/></svg></span>
           <span class="reel-count" data-views aria-label="Просмотры">${esc(formatCount(video.views))}</span>
-          <button type="button" data-action="share" aria-label="Скопировать ссылку"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10"></path><path d="M8 8l4-4 4 4"></path><path d="M5 14v5h14v-5"></path></svg></button>
-          <button type="button" data-action="mute" aria-label="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10h4l5-4v12l-5-4H4z"></path><path data-wave d="M16 9a4 4 0 0 1 0 6"></path></svg></button>
+          <button type="button" data-action="comments" aria-label="Комментарии"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.4h10.2A2.6 2.6 0 0 1 19.8 8v6.1a2.6 2.6 0 0 1-2.6 2.6H10l-3.8 3.2V16.7H7A2.6 2.6 0 0 1 4.4 14.1V8A2.6 2.6 0 0 1 7 5.4z"/></svg></button>
+          <button type="button" data-action="share" aria-label="Репост"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 4.8 19.6 10.4 13.2 16"/><path d="M19.2 10.4H9.6A5.2 5.2 0 0 0 4.4 15.6V19.2"/></svg></button>
+          <button type="button" data-action="mute" aria-label="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.4 9.2h3L12 5.4v13.2l-4.6-3.8h-3A1 1 0 0 1 3.2 13.8v-3.6a1 1 0 0 1 1.2-1z"/><path data-wave d="M16 8.6a4.4 4.4 0 0 1 0 6.8"/><path data-wave d="M18.2 6.4a7.2 7.2 0 0 1 0 11.2"/></svg></button>
         </div>
         <div class="reel-caption">
           <button type="button" class="reel-nick" data-action="profile">@${esc(video.nickname)}</button>
@@ -437,7 +462,7 @@ function activateReel() {
       blur.muted = true;
       main.play().catch(() => {});
       blur.play().catch(() => {});
-      slide.querySelector('.reel-play').hidden = !main.paused;
+      paintPlay(slide, main);
       paintMute(slide);
       registerView(video);
     } else {
@@ -456,17 +481,43 @@ function currentSlide() {
   return scroller.querySelectorAll('.reel')[state.reelIndex] || null;
 }
 
+function placePlayButton(slide) {
+  const frame = slide.querySelector('.reel-frame');
+  const video = slide.querySelector('.reel-video');
+  const mark = slide.querySelector('.reel-play');
+  if (!frame || !video || !mark) return;
+  const frameBox = frame.getBoundingClientRect();
+  const box = video.getBoundingClientRect();
+  const sourceW = video.videoWidth || box.width || 1;
+  const sourceH = video.videoHeight || box.height || 1;
+  const scale = Math.min(box.width / sourceW, box.height / sourceH);
+  const width = sourceW * scale;
+  const height = sourceH * scale;
+  const left = box.left + (box.width - width) / 2;
+  const top = box.top + (box.height - height) / 2;
+  mark.style.left = `${left + width / 2 - frameBox.left}px`;
+  mark.style.top = `${top + height / 2 - frameBox.top}px`;
+}
+
+function paintPlay(slide, main) {
+  const mark = slide.querySelector('.reel-play');
+  if (!mark) return;
+  const paused = Boolean(main.paused);
+  slide.classList.toggle('is-paused', paused);
+  mark.querySelector('.mark-play').hidden = !paused;
+  mark.querySelector('.mark-pause').hidden = paused;
+  placePlayButton(slide);
+}
+
 function togglePause(main) {
   const slide = main.closest('.reel');
-  const play = slide.querySelector('.reel-play');
   if (main.paused) {
     main.muted = state.settings.muted;
     main.play().catch(() => {});
-    play.hidden = true;
   } else {
     main.pause();
-    play.hidden = false;
   }
+  paintPlay(slide, main);
 }
 
 function burst(slide) {
@@ -480,7 +531,7 @@ function burst(slide) {
 async function postJson(path, body) {
   const response = await fetch(api(path), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
@@ -490,7 +541,7 @@ async function postJson(path, body) {
 
 async function setLike(video, liked) {
   const action = liked ? 'like' : 'unlike';
-  const data = await postJson(`/api/videos/${video.id}/${action}`, { deviceId: state.settings.deviceId });
+  const data = await postJson(`/api/videos/${video.id}/${action}`, { deviceId: actorId() });
   video.liked = data.liked;
   video.likes = data.likes;
   const mirror = state.videos.find((item) => item.id === video.id);
@@ -506,7 +557,7 @@ async function registerView(video) {
   if (!video || viewedOnce.has(video.id)) return;
   viewedOnce.add(video.id);
   try {
-    const data = await postJson(`/api/videos/${video.id}/view`, { deviceId: state.settings.deviceId });
+    const data = await postJson(`/api/videos/${video.id}/view`, { deviceId: actorId() });
     video.views = data.views;
     const mirror = state.videos.find((item) => item.id === video.id);
     if (mirror && mirror !== video) mirror.views = data.views;
@@ -549,11 +600,11 @@ async function openProfile({ profileId, nickname }) {
   try {
     if (profileId) {
       profile = (await fetchJson(api(`/api/profiles/${profileId}`))).profile;
-      videos = (await fetchJson(api(`/api/profiles/${profileId}/videos?deviceId=${encodeURIComponent(state.settings.deviceId)}`))).videos;
+      videos = (await fetchJson(api(`/api/profiles/${profileId}/videos?deviceId=${encodeURIComponent(actorId())}`))).videos;
     } else if (nickname) {
       const lookup = await fetchJson(api(`/api/profiles/lookup?nickname=${encodeURIComponent(nickname)}`));
       profile = lookup.profile;
-      videos = (await fetchJson(api(`/api/profiles/${profile.id}/videos?deviceId=${encodeURIComponent(state.settings.deviceId)}`))).videos;
+      videos = (await fetchJson(api(`/api/profiles/${profile.id}/videos?deviceId=${encodeURIComponent(actorId())}`))).videos;
     }
   } catch (error) {
     videos = state.videos.filter((video) => video.nickname === nickname);
@@ -573,13 +624,27 @@ async function openProfile({ profileId, nickname }) {
   const avatar = profile.avatarUrl
     ? `<img src="${esc(api(profile.avatarUrl))}" alt="" />`
     : `<span class="avatar-letter big">${esc(letter)}</span>`;
-  $('profile-card').innerHTML = `${avatar}<div><h2>${esc(profile.nickname)}</h2><p>${esc(profile.bio || 'Без описания')}</p><p>${profile.videoCount} ${videosLabel(profile.videoCount)} · ${profile.likeCount} ${likesLabel(profile.likeCount)}</p></div>`;
+  const badge = profile.premium ? '<span class="plus">МяуТап+</span>' : '';
+  const mine = state.account && profile.id === state.account.id;
+  const follow = state.account && profile.id && !mine
+    ? `<button type="button" class="btn primary" id="follow-btn" data-id="${esc(profile.id)}" data-on="${profile.followed ? '1' : '0'}">${profile.followed ? 'Отписаться' : 'Подписаться'}</button>`
+    : '';
+  $('profile-card').className = 'profile-card tiktok';
+  $('profile-card').innerHTML = `<div class="tiktok-head">${avatar}<h2>${esc(profile.nickname)}${badge}</h2></div>
+    <div class="tiktok-stats">
+      <div><strong>${esc(formatCount(profile.following || 0))}</strong><span>подписки</span></div>
+      <div><strong>${esc(formatCount(profile.followers || 0))}</strong><span>подписчики</span></div>
+      <div><strong>${esc(formatCount(profile.likeCount || 0))}</strong><span>лайки</span></div>
+    </div>
+    <p>${esc(profile.bio || 'Без описания')}</p>
+    ${follow}`;
   $('profile-grid').innerHTML = videos.map((video) => {
     const thumb = video.hasThumbnail && video.thumbnailUrl
       ? `<img src="${esc(api(video.thumbnailUrl))}" alt="" />`
       : '';
     return `<article class="card" tabindex="0" data-id="${esc(video.id)}"><div class="thumb${thumb ? '' : ' plain'}">${thumb}<span class="play"></span></div><div class="card-body"><h2>${esc(video.title)}</h2><p class="meta">${esc(formatCount(video.likes))} ${likesLabel(video.likes || 0)} · ${esc(formatCount(video.views))} ${viewsLabel(video.views || 0)}</p></div></article>`;
   }).join('');
+  $('profile-grid').classList.add('tiktok-grid');
   $('profile-grid').dataset.scope = JSON.stringify(videos.map((video) => video.id));
   showScreen('profile');
 }
@@ -605,14 +670,20 @@ function fillMe() {
     letter.hidden = false;
   }
   $('me-stats').textContent = profile
-    ? `${profile.videoCount} ${videosLabel(profile.videoCount)} · ${profile.likeCount} ${likesLabel(profile.likeCount)}`
+    ? `${profile.videoCount} ${videosLabel(profile.videoCount)} · ${profile.followers || 0} подписчиков · ${profile.likeCount} ${likesLabel(profile.likeCount)}`
     : 'Профиль появится на сервере после сохранения.';
+  const premium = Boolean(state.account?.premium || profile?.premium);
+  $('premium-title').textContent = premium ? 'МяуТап+ включён' : 'Бесплатный план';
+  $('premium-btn').textContent = state.account
+    ? (premium ? 'Отключить МяуТап+' : 'Подключить МяуТап+')
+    : 'Войти, чтобы подключить';
 }
 
 async function refreshOwnProfile() {
-  if (!state.settings.deviceId) return;
+  const id = actorId();
+  if (!id) return;
   try {
-    const data = await fetchJson(api(`/api/profiles/${state.settings.deviceId}`));
+    const data = await fetchJson(api(`/api/profiles/${id}`));
     state.ownProfile = data.profile;
     if (data.profile.nickname) state.settings.nickname = data.profile.nickname;
     renderNick();
@@ -631,7 +702,7 @@ async function saveMe(event) {
   form.append('bio', $('me-bio').value.trim());
   if (state.meAvatarFile) form.append('avatar', state.meAvatarFile, state.meAvatarFile.name);
   try {
-    const response = await fetch(api(`/api/profiles/${state.settings.deviceId}`), { method: 'PUT', body: form });
+    const response = await fetch(api(`/api/profiles/${actorId()}`), { method: 'PUT', headers: authHeaders(), body: form });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || 'Не удалось сохранить профиль');
     state.ownProfile = data.profile;
@@ -664,8 +735,9 @@ function setWaking(on) {
     : (state.error || 'Загрузите первый ролик — он откроется здесь на весь экран.');
 }
 
-async function fetchJson(url) {
-  const attempts = 6;
+async function fetchJson(url, init = {}) {
+  const method = init.method || 'GET';
+  const attempts = method === 'GET' ? 6 : 1;
   const timeoutMs = 60000;
   let lastError = null;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -674,7 +746,13 @@ async function fetchJson(url) {
     const slow = setTimeout(() => setWaking(true), attempt === 1 ? 1200 : 0);
     if (attempt > 1) setWaking(true);
     try {
-      const response = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+      const response = await fetch(url, {
+        method,
+        headers: authHeaders(init.headers),
+        body: init.body,
+        signal: controller.signal,
+        cache: 'no-store',
+      });
       const text = await response.text();
       let body = null;
       try { body = text ? JSON.parse(text) : null; } catch { body = null; }
@@ -727,7 +805,7 @@ async function loadVideos() {
     const health = await fetchJson(api('/health'));
     state.health = health;
     setConn('ok');
-    const data = await fetchJson(api(`/api/videos?deviceId=${encodeURIComponent(state.settings.deviceId)}`));
+    const data = await fetchJson(api(`/api/videos?deviceId=${encodeURIComponent(actorId())}`));
     state.videos = Array.isArray(data.videos) ? data.videos : [];
     state.error = '';
     if (state.highlightId) {
@@ -771,7 +849,15 @@ function resetUploadForm() {
   $('preview').removeAttribute('src');
 }
 
+function ensureAccount() {
+  if (state.account) return true;
+  toast('Чтобы загрузить видео, войдите или зарегистрируйтесь');
+  showAuth('register');
+  return false;
+}
+
 function openUpload(file) {
+  if (!ensureAccount()) return;
   if (!uploadDialog.open) {
     resetUploadForm();
     uploadDialog.showModal();
@@ -872,6 +958,7 @@ function uploadCurrent(event) {
   const started = Date.now();
   const thumbBlob = state.thumbBlob || null;
   xhr.open('POST', api('/api/videos'));
+  if (state.settings.authToken) xhr.setRequestHeader('Authorization', `Bearer ${state.settings.authToken}`);
   if (state.settings.uploadKey) xhr.setRequestHeader('X-Upload-Key', state.settings.uploadKey);
   xhr.upload.onprogress = (progress) => {
     if (!progress.lengthComputable) return;
@@ -924,7 +1011,7 @@ function uploadCurrent(event) {
   const form = new FormData();
   form.append('title', title);
   form.append('nickname', nickname);
-  form.append('profileId', state.settings.deviceId);
+  form.append('profileId', actorId());
   if (state.settings.uploadKey) form.append('uploadKey', state.settings.uploadKey);
   if (thumbBlob) form.append('thumbnail', thumbBlob, 'preview.jpg');
   form.append('video', file, file.name);
@@ -1018,7 +1105,9 @@ function onReelClick(event) {
     } else if (action.dataset.action === 'profile') {
       openProfile({ profileId: video.profileId, nickname: video.nickname });
     } else if (action.dataset.action === 'share') {
-      copyShare(video);
+      openShare(video);
+    } else if (action.dataset.action === 'comments') {
+      openComments(video);
     } else if (action.dataset.action === 'mute') {
       toggleMuted();
     }
@@ -1074,6 +1163,7 @@ function wire() {
   $('nav-upload').addEventListener('click', () => openUpload());
   $('nav-me').addEventListener('click', () => {
     fillMe();
+    loadInbox();
     showScreen('me');
   });
   $('nav-settings').addEventListener('click', openSettings);
@@ -1141,6 +1231,12 @@ function wire() {
       }
     }, 70);
   });
+  scroller.addEventListener('loadedmetadata', (event) => {
+    const main = event.target;
+    if (!main.classList?.contains('reel-video')) return;
+    const slide = main.closest('.reel');
+    if (slide) placePlayButton(slide);
+  }, true);
   scroller.addEventListener('timeupdate', (event) => {
     const main = event.target;
     if (!main.classList?.contains('reel-video') || scrubbing) return;
@@ -1195,6 +1291,44 @@ function wire() {
   });
   wireDialog(uploadDialog);
   wireDialog(settingsDialog);
+  wireDialog($('comment-dialog'));
+  wireDialog($('share-dialog'));
+  $('auth-form').addEventListener('submit', submitAuth);
+  $('tab-login').addEventListener('click', () => showAuth('login'));
+  $('tab-register').addEventListener('click', () => showAuth('register'));
+  $('auth-guest').addEventListener('click', () => { continueAsGuest(); });
+  $('auth-code-btn').addEventListener('click', () => { requestEmailCode(); });
+  $('premium-btn').addEventListener('click', () => { togglePremium(); });
+  $('logout').addEventListener('click', () => { logout(); });
+  $('comment-form').addEventListener('submit', sendComment);
+  $('comment-gif').addEventListener('change', () => {
+    const file = $('comment-gif').files && $('comment-gif').files[0];
+    $('comment-gif-btn').classList.toggle('on', Boolean(file));
+    $('comment-gif-btn').title = file ? file.name : 'GIF';
+  });
+  $('comment-text').addEventListener('input', () => {
+    $('comment-send').classList.toggle('ready', $('comment-text').value.trim().length > 0);
+  });
+  window.addEventListener('resize', () => {
+    if ($('comment-dialog').open) placeCommentSheet();
+    scroller.querySelectorAll('.reel').forEach((slide) => placePlayButton(slide));
+  });
+  $('share-form').addEventListener('submit', sendShare);
+  $('share-copy').addEventListener('click', () => {
+    if (state.shareVideo) copyShare(state.shareVideo);
+  });
+  $('inbox').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-video]');
+    if (!button) return;
+    const video = findVideo(button.dataset.video);
+    if (video) openReels(state.videos, video.id);
+    else toast('Этого ролика уже нет в ленте');
+  });
+  $('screen-profile').addEventListener('click', (event) => {
+    const button = event.target.closest('#follow-btn');
+    if (!button) return;
+    toggleFollow(button.dataset.id, button.dataset.on === '1');
+  });
   uploadDialog.addEventListener('close', () => {
     if (activeXhr) {
       const xhr = activeXhr;
@@ -1225,8 +1359,292 @@ function wire() {
       toast('Нужен файл MP4, WebM, MOV или OGV.');
       return;
     }
+    if (!ensureAccount()) return;
     openUpload(file);
   });
+}
+
+function showAuth(mode) {
+  state.authMode = mode || 'login';
+  const register = state.authMode === 'register';
+  $('auth-gate').hidden = false;
+  $('shell').hidden = true;
+  $('tab-login').classList.toggle('active', !register);
+  $('tab-register').classList.toggle('active', register);
+  $('auth-email-field').hidden = !register;
+  $('auth-code-field').hidden = !register;
+  $('auth-code-btn').hidden = !register;
+  $('auth-note').hidden = !register;
+  $('auth-email').required = register;
+  $('auth-submit').textContent = register ? 'Создать аккаунт' : 'Войти';
+  $('auth-pass').setAttribute('autocomplete', register ? 'new-password' : 'current-password');
+  $('privacy-link').href = `${serverUrl()}/privacy-policy`;
+  $('auth-error').hidden = true;
+}
+
+function hideAuth() {
+  $('auth-gate').hidden = true;
+  $('shell').hidden = false;
+}
+
+async function requestEmailCode() {
+  const error = $('auth-error');
+  error.hidden = true;
+  try {
+    await postJson('/api/auth/email-code', {
+      email: $('auth-email').value.trim(),
+      purpose: 'register',
+    });
+    $('auth-note').hidden = false;
+    $('auth-note').textContent = 'Код отправлен на почту. Он действует 10 минут и нужен один раз.';
+  } catch (err) {
+    error.hidden = false;
+    error.textContent = err.message || 'Не удалось отправить код';
+  }
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const error = $('auth-error');
+  error.hidden = true;
+  const register = state.authMode === 'register';
+  const path = register ? '/api/auth/register' : '/api/auth/login';
+  const body = {
+    nickname: $('auth-nick').value.trim(),
+    password: $('auth-pass').value,
+  };
+  if (register) {
+    body.email = $('auth-email').value.trim();
+    body.code = $('auth-code').value.trim();
+  }
+  try {
+    const data = await postJson(path, body);
+    state.account = data.account;
+    state.settings.authToken = data.token;
+    state.settings.nickname = data.account.nickname;
+    state.settings.guest = false;
+    await bridge.setSettings(state.settings);
+    $('auth-pass').value = '';
+    await enterApp();
+  } catch (err) {
+    error.hidden = false;
+    error.textContent = err.message || 'Не удалось войти';
+  }
+}
+
+async function enterApp() {
+  hideAuth();
+  renderNick();
+  showScreen('reels');
+  await loadVideos();
+  await refreshOwnProfile();
+  if (state.account) await loadInbox();
+}
+
+async function continueAsGuest() {
+  state.account = null;
+  state.settings.guest = true;
+  state.settings.authToken = '';
+  await bridge.setSettings(state.settings);
+  await enterApp();
+}
+
+async function logout() {
+  try {
+    if (state.settings.authToken) await postJson('/api/auth/logout', {});
+  } catch {
+    /* сессия уже могла закончиться */
+  }
+  state.account = null;
+  state.ownProfile = null;
+  state.settings.authToken = '';
+  state.settings.guest = false;
+  await bridge.setSettings(state.settings);
+  showAuth('login');
+}
+
+async function togglePremium() {
+  if (!state.account) {
+    showAuth('login');
+    return;
+  }
+  try {
+    const data = await postJson('/api/me/plan', { plan: state.account.premium ? 'free' : 'premium' });
+    state.account = data.account;
+    if (state.ownProfile) state.ownProfile.premium = data.account.premium;
+    fillMe();
+    toast(data.account.premium ? 'МяуТап+ включён' : 'МяуТап+ отключён');
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function loadInbox() {
+  const box = $('inbox');
+  if (!state.account) {
+    box.innerHTML = '<p class="hint">Войдите, чтобы получать ролики от других.</p>';
+    return;
+  }
+  try {
+    const data = await fetchJson(api('/api/me/inbox'));
+    if (!data.shares.length) {
+      box.innerHTML = '<p class="hint">Пока ничего не прислали.</p>';
+      return;
+    }
+    box.innerHTML = data.shares.map((share) => (
+      `<button type="button" data-video="${esc(share.videoId)}"><strong>${esc(share.from.nickname)}</strong> прислал «${esc(share.title)}»</button>`
+    )).join('');
+  } catch (err) {
+    box.innerHTML = `<p class="hint">${esc(err.message)}</p>`;
+  }
+}
+
+function openShare(video) {
+  state.shareVideo = video;
+  $('share-nick').value = '';
+  $('share-error').hidden = true;
+  $('share-dialog').showModal();
+}
+
+async function sendShare(event) {
+  event.preventDefault();
+  const error = $('share-error');
+  error.hidden = true;
+  if (!state.account) {
+    error.hidden = false;
+    error.textContent = 'Войдите, чтобы отправить ролик человеку.';
+    return;
+  }
+  const nickname = $('share-nick').value.trim();
+  if (!nickname) {
+    error.hidden = false;
+    error.textContent = 'Укажите ник.';
+    return;
+  }
+  try {
+    await postJson(`/api/videos/${state.shareVideo.id}/share`, { nickname });
+    $('share-dialog').close();
+    toast(`Ролик отправлен: ${nickname}`);
+  } catch (err) {
+    error.hidden = false;
+    error.textContent = err.message;
+  }
+}
+
+function commentsLabel(count) {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return 'комментарий';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'комментария';
+  return 'комментариев';
+}
+
+function ago(iso) {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return '';
+  const minutes = Math.max(0, Math.round((Date.now() - then) / 60000));
+  if (minutes < 1) return 'только что';
+  if (minutes < 60) return `${minutes} мин`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} ч`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days} д`;
+  return formatDate(iso);
+}
+
+function placeCommentSheet() {
+  const frame = currentSlide()?.querySelector('.reel-frame') || document.querySelector('.reel-frame');
+  const dialog = $('comment-dialog');
+  if (!frame || !dialog) return;
+  const box = frame.getBoundingClientRect();
+  dialog.style.left = `${Math.round(box.left)}px`;
+  dialog.style.width = `${Math.round(box.width)}px`;
+  dialog.style.height = `${Math.round(box.height * 0.72)}px`;
+  dialog.style.bottom = `${Math.round(window.innerHeight - box.bottom)}px`;
+}
+
+function renderComments(comments) {
+  $('comment-title').textContent = `${comments.length} ${commentsLabel(comments.length)}`;
+  if (!comments.length) {
+    $('comment-list').innerHTML = '<p class="tt-empty">Комментариев пока нет</p>';
+    return;
+  }
+  $('comment-list').innerHTML = comments.map((comment) => {
+    const name = comment.author?.nickname || 'Аккаунт';
+    const letter = name.slice(0, 1).toLocaleUpperCase('ru');
+    const gif = comment.gifUrl ? `<img src="${esc(api(comment.gifUrl))}" alt="" />` : '';
+    const plus = comment.author?.premium ? '<span class="plus">МяуТап+</span>' : '';
+    const text = comment.text ? `<p class="tt-text">${esc(comment.text)}</p>` : '';
+    return `<article class="tt-row"><span class="tt-ava">${esc(letter)}</span><div><p class="tt-name">${esc(name)}${plus}</p>${text}${gif}<p class="tt-meta">${esc(ago(comment.createdAt))}</p></div></article>`;
+  }).join('');
+  $('comment-list').scrollTop = $('comment-list').scrollHeight;
+}
+
+async function openComments(video) {
+  state.commentVideo = video;
+  $('comment-text').value = '';
+  $('comment-gif').value = '';
+  $('comment-gif-btn').classList.remove('on');
+  $('comment-send').classList.remove('ready');
+  $('comment-error').hidden = true;
+  const me = state.account?.nickname || state.settings.nickname || '?';
+  $('comment-me').textContent = me.slice(0, 1).toLocaleUpperCase('ru');
+  $('comment-title').textContent = 'Комментарии';
+  $('comment-list').innerHTML = '<p class="tt-empty">Загружаем…</p>';
+  placeCommentSheet();
+  $('comment-dialog').showModal();
+  placeCommentSheet();
+  try {
+    renderComments((await fetchJson(api(`/api/videos/${video.id}/comments`))).comments);
+  } catch (err) {
+    $('comment-list').innerHTML = `<p class="tt-empty">${esc(err.message)}</p>`;
+  }
+}
+
+async function sendComment(event) {
+  event.preventDefault();
+  const error = $('comment-error');
+  error.hidden = true;
+  if (!state.account || !state.commentVideo) {
+    error.hidden = false;
+    error.textContent = 'Войдите, чтобы комментировать.';
+    return;
+  }
+  const file = $('comment-gif').files && $('comment-gif').files[0];
+  if (file && file.size > 2 * 1024 * 1024) {
+    error.hidden = false;
+    error.textContent = 'GIF больше 2 МБ.';
+    return;
+  }
+  const form = new FormData();
+  form.append('text', $('comment-text').value.trim());
+  if (file) form.append('gif', file, file.name || 'comment.gif');
+  try {
+    const response = await fetch(api(`/api/videos/${state.commentVideo.id}/comments`), {
+      method: 'POST',
+      headers: authHeaders(),
+      body: form,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Не удалось отправить');
+    $('comment-text').value = '';
+    $('comment-gif').value = '';
+    $('comment-gif-btn').classList.remove('on');
+    $('comment-send').classList.remove('ready');
+    renderComments((await fetchJson(api(`/api/videos/${state.commentVideo.id}/comments`))).comments);
+  } catch (err) {
+    error.hidden = false;
+    error.textContent = err.message;
+  }
+}
+
+async function toggleFollow(id, on) {
+  try {
+    await postJson(`/api/profiles/${id}/${on ? 'unfollow' : 'follow'}`, {});
+    await openProfile({ profileId: id, nickname: '' });
+  } catch (err) {
+    toast(err.message);
+  }
 }
 
 async function init() {
@@ -1234,8 +1652,23 @@ async function init() {
   $('version').textContent = `Версия ${state.settings.version}`;
   renderNick();
   wire();
-  showScreen('reels');
-  await loadVideos();
+  if (state.settings.authToken) {
+    try {
+      const me = await fetchJson(api('/api/me'));
+      state.account = me.account;
+      state.settings.nickname = me.account.nickname;
+      if (me.profile) state.ownProfile = me.profile;
+    } catch {
+      state.settings.authToken = '';
+      state.account = null;
+      await bridge.setSettings(state.settings);
+    }
+  }
+  if (!state.account && !state.settings.guest) {
+    showAuth('login');
+    return;
+  }
+  await enterApp();
 }
 
 init();

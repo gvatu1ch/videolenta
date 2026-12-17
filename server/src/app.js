@@ -5,11 +5,15 @@ import Busboy from 'busboy';
 import { loadConfig, resolveStorage, storageProblems } from './config.js';
 import { createStorage } from './storage/index.js';
 import { createMeta, nickKey } from './meta.js';
+import { createSocial, normalizeEmail } from './social.js';
+import { createMailer } from './mail.js';
+import { privacyPolicyHtml } from './privacy.js';
 import { createRateLimiter } from './ratelimit.js';
 import {
   cleanText,
   videoExt,
   sniffImage,
+  sniffGif,
   uploadKeyOk,
   contentDisposition,
 } from './util.js';
@@ -100,6 +104,8 @@ export async function createApp(options = {}) {
   const problems = storageProblems(config);
   const storage = problems.length ? null : await createStorage(config);
   const meta = storage ? createMeta(storage) : null;
+  const social = storage && meta ? createSocial(storage, meta) : null;
+  const mailer = options.mailer || createMailer(config.mail || {});
   const limiter = createRateLimiter({
     perIp: config.rateLimitUploads,
     globalLimit: config.rateLimitGlobal,
@@ -113,7 +119,10 @@ export async function createApp(options = {}) {
   app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Upload-Key');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Upload-Key, Authorization');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length');
     res.setHeader('Access-Control-Max-Age', '86400');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -132,9 +141,17 @@ export async function createApp(options = {}) {
     });
   }
 
+  app.get('/privacy', (_req, res) => {
+    res.redirect(302, '/privacy-policy');
+  });
+
+  app.get('/privacy-policy', (_req, res) => {
+    res.status(200).type('html').send(privacyPolicyHtml());
+  });
+
   app.get('/', (_req, res) => {
     res.json({
-      name: 'Видеолента',
+      name: 'МяуТап',
       health: '/health',
       videos: '/api/videos',
     });
@@ -143,7 +160,7 @@ export async function createApp(options = {}) {
   app.get('/health', (_req, res) => {
     res.json({
       ok: true,
-      service: 'videolenta',
+      service: 'meowtap',
       storage: config.storageBackend,
       configured: problems.length === 0,
       maxUploadMb: config.maxUploadMb,
@@ -152,6 +169,50 @@ export async function createApp(options = {}) {
   });
 
   const jsonBody = express.json({ limit: '32kb' });
+  const loginLimiter = createRateLimiter({
+    perIp: 8,
+    globalLimit: 80,
+    windowMs: 15 * 60 * 1000,
+  });
+  const registerLimiter = createRateLimiter({
+    perIp: 10,
+    globalLimit: 40,
+    windowMs: 60 * 60 * 1000,
+  });
+  const GIF_MAX = 2 * 1024 * 1024;
+
+  function bearerToken(req) {
+    const header = String(req.get('authorization') || '');
+    const match = /^Bearer\s+([A-Fa-f0-9]{64})$/.exec(header.trim());
+    return match ? match[1] : '';
+  }
+
+  async function requireAccount(req, res) {
+    if (!social) {
+      unavailable(res);
+      return null;
+    }
+    const account = await social.accountFromRequest(req);
+    if (!account) {
+      res.status(401).json({ error: 'Войдите в МяуТап' });
+      return null;
+    }
+    return account;
+  }
+
+  function socialError(err, res, next) {
+    if (err.code === 'NICK_TAKEN') return res.status(409).json({ error: 'Этот ник уже занят' });
+    if (err.code === 'AUTH') return res.status(401).json({ error: 'Неверный ник или пароль' });
+    if (err.code === 'BAD_INPUT') return res.status(400).json({ error: err.message });
+    if (err.code === 'LIMIT') return res.status(429).json({ error: err.message });
+    if (err.code === 'CODE_INVALID' || err.code === 'CODE_EXPIRED') {
+      return res.status(400).json({ error: err.message });
+    }
+    if (err.code === 'EMAIL_TAKEN') return res.status(409).json({ error: err.message });
+    if (err.code === 'MAIL_UNCONFIGURED') return res.status(503).json({ error: err.message });
+    if (err.code === 'MAIL_FAILED') return res.status(502).json({ error: err.message });
+    return next(err);
+  }
 
   function deviceIdOf(req) {
     const raw = req.body?.deviceId || req.query.deviceId || '';
@@ -253,8 +314,21 @@ export async function createApp(options = {}) {
   app.get('/api/videos/:id/stream', streamVideo);
   app.head('/api/videos/:id/stream', streamVideo);
 
-  app.post('/api/videos', (req, res) => {
-    if (!storage || !meta) return unavailable(res);
+  app.post('/api/videos', (req, res, next) => {
+    if (!storage || !meta || !social) {
+      req.resume();
+      return unavailable(res);
+    }
+    requireAccount(req, res).then((account) => {
+      if (!account) {
+        req.resume();
+        return undefined;
+      }
+      return acceptVideoUpload(req, res, account);
+    }).catch(next);
+  });
+
+  function acceptVideoUpload(req, res, account) {
 
     const declared = Number(req.headers['content-length']);
     const maxBody = config.maxUploadBytes + config.maxThumbBytes + 2 * 1024 * 1024;
@@ -420,8 +494,8 @@ export async function createApp(options = {}) {
         }
 
         const title = cleanText(fields.title, 140);
-        let nickname = cleanText(fields.nickname, 40);
-        const profileId = ID_RE.test(fields.profileId) ? fields.profileId : null;
+        let nickname = account.nickname;
+        const profileId = account.id;
         if (!title) {
           await safeRemove();
           return send(400, { error: 'Укажите название' });
@@ -510,7 +584,7 @@ export async function createApp(options = {}) {
     });
 
     req.pipe(parser);
-  });
+  }
 
   async function react(req, res, kind, enabled) {
     if (!meta) return unavailable(res);
@@ -540,14 +614,39 @@ export async function createApp(options = {}) {
     return { nickname, bio };
   }
 
+  async function presentProfile(profile, viewerId) {
+    const videos = await meta.list();
+    const base = profileStats(profile, videos);
+    if (!social) return base;
+    const extra = await social.profileExtras(profile.id, viewerId || '');
+    return { ...base, ...extra };
+  }
+
+  async function viewerId(req) {
+    if (!social) return '';
+    const account = await social.accountFromRequest(req);
+    return account?.id || '';
+  }
+
+  async function assertOwner(req, res, id) {
+    if (!social) return true;
+    const owner = await social.accountById(id);
+    if (!owner) return true;
+    const session = await social.accountFromRequest(req);
+    if (!session || session.id !== id) {
+      res.status(401).json({ error: 'Этот профиль можно менять только после входа' });
+      return false;
+    }
+    return true;
+  }
+
   app.get('/api/profiles/lookup', wrap(async (req, res) => {
     if (!meta) return unavailable(res);
     const nickname = cleanText(typeof req.query.nickname === 'string' ? req.query.nickname : '', 40);
     if (!nickname) return res.status(400).json({ error: 'Укажите ник' });
     const profile = await meta.profileByNickname(nickname);
     if (!profile) return res.status(404).json({ error: 'Профиль не найден' });
-    const videos = await meta.list();
-    res.json({ profile: profileStats(profile, videos) });
+    res.json({ profile: await presentProfile(profile, await viewerId(req)) });
   }));
 
   app.get('/api/profiles/:id/videos', wrap(async (req, res) => {
@@ -587,8 +686,7 @@ export async function createApp(options = {}) {
     }
     const profile = await meta.getProfile(req.params.id);
     if (!profile) return res.status(404).json({ error: 'Профиль не найден' });
-    const videos = await meta.list();
-    res.json({ profile: profileStats(profile, videos) });
+    res.json({ profile: await presentProfile(profile, await viewerId(req)) });
   }));
 
   async function saveProfile(id, { nickname, bio, avatar }) {
@@ -616,10 +714,17 @@ export async function createApp(options = {}) {
       return jsonBody(req, res, () => {
         const cleaned = cleanProfileBody(req.body);
         if (cleaned.error) return res.status(400).json({ error: cleaned.error });
-        saveProfile(req.params.id, cleaned)
-          .then(async (profile) => {
-            const videos = await meta.list();
-            res.json({ profile: profileStats(profile, videos) });
+        assertOwner(req, res, req.params.id)
+          .then(async (allowed) => {
+            if (!allowed || res.headersSent) return null;
+            if (social && await social.nickTakenByOtherAccount(req.params.id, cleaned.nickname)) {
+              return res.status(409).json({ error: 'Этот ник уже занят' });
+            }
+            const profile = await saveProfile(req.params.id, cleaned);
+            if (social && await social.accountById(req.params.id)) {
+              await social.syncNickname(req.params.id, profile.nickname);
+            }
+            return res.json({ profile: await presentProfile(profile, req.params.id) });
           })
           .catch((err) => {
             if (err.code === 'NICK_TAKEN') return res.status(409).json({ error: 'Этот ник уже занят' });
@@ -689,12 +794,18 @@ export async function createApp(options = {}) {
         if (avatar.error) return res.status(400).json({ error: avatar.error });
         const cleaned = cleanProfileBody(fields);
         if (cleaned.error) return res.status(400).json({ error: cleaned.error });
+        if (!(await assertOwner(req, res, req.params.id))) return undefined;
+        if (social && await social.nickTakenByOtherAccount(req.params.id, cleaned.nickname)) {
+          return res.status(409).json({ error: 'Этот ник уже занят' });
+        }
         const profile = await saveProfile(req.params.id, {
           ...cleaned,
           avatar: avatar.buffer ? { buffer: avatar.buffer, ...avatar.info } : null,
         });
-        const videos = await meta.list();
-        return res.json({ profile: profileStats(profile, videos) });
+        if (social && await social.accountById(req.params.id)) {
+          await social.syncNickname(req.params.id, profile.nickname);
+        }
+        return res.json({ profile: await presentProfile(profile, req.params.id) });
       } catch (err) {
         if (err.code === 'NICK_TAKEN') return res.status(409).json({ error: 'Этот ник уже занят' });
         return next(err);
@@ -702,6 +813,299 @@ export async function createApp(options = {}) {
     });
     return req.pipe(parser);
   });
+
+  app.post('/api/auth/email-code', jsonBody, wrap(async (req, res, next) => {
+    if (!social) return unavailable(res);
+    const email = normalizeEmail(req.body?.email);
+    const purpose = req.body?.purpose === 'login' ? 'login' : req.body?.purpose === 'register' ? 'register' : '';
+    if (!email) return res.status(400).json({ error: 'Укажите корректную почту' });
+    if (!purpose) return res.status(400).json({ error: 'Укажите, для регистрации это или для входа' });
+    if (!registerLimiter.allow(`${req.ip || 'unknown'}:${email}`)) {
+      return res.status(429).json({ error: 'Слишком много писем. Подождите и попробуйте снова.' });
+    }
+    try {
+      if (purpose === 'register' && await social.emailTaken(email)) {
+        return res.status(409).json({ error: 'Эта почта уже зарегистрирована' });
+      }
+      if (purpose === 'login' && !(await social.accountByEmail(email))) {
+        return res.json({ ok: true, expiresIn: Math.round((config.mail?.codeTtlMs || 600000) / 1000) });
+      }
+      const issued = await social.issueEmailCode({
+        email,
+        purpose,
+        ttlMs: config.mail?.codeTtlMs ?? 10 * 60 * 1000,
+      });
+      await mailer.sendCode({ to: email, code: issued.code, purpose });
+      return res.json({
+        ok: true,
+        expiresIn: Math.max(0, Math.round((Date.parse(issued.expiresAt) - Date.now()) / 1000)),
+      });
+    } catch (err) {
+      return socialError(err, res, next);
+    }
+  }));
+
+  app.post('/api/auth/register', jsonBody, wrap(async (req, res, next) => {
+    if (!social) return unavailable(res);
+    if (!registerLimiter.allow(req.ip || 'unknown')) {
+      return res.status(429).json({ error: 'Слишком много регистраций. Подождите и попробуйте снова.' });
+    }
+    const email = normalizeEmail(req.body?.email);
+    if (!email) return res.status(400).json({ error: 'Укажите корректную почту' });
+    try {
+      await social.verifyEmailCode({ email, purpose: 'register', code: req.body?.code });
+      const result = await social.register({
+        nickname: req.body?.nickname,
+        password: req.body?.password,
+        email,
+      });
+      return res.status(201).json(result);
+    } catch (err) {
+      return socialError(err, res, next);
+    }
+  }));
+
+  app.post('/api/auth/login', jsonBody, wrap(async (req, res, next) => {
+    if (!social) return unavailable(res);
+    const email = normalizeEmail(req.body?.email);
+    if (email && req.body?.code) {
+      try {
+        await social.verifyEmailCode({ email, purpose: 'login', code: req.body.code });
+        const result = await social.loginWithCode({ email });
+        return res.json(result);
+      } catch (err) {
+        if (err.code === 'AUTH' || err.code === 'CODE_INVALID' || err.code === 'CODE_EXPIRED') {
+          if (!loginLimiter.allow(req.ip || 'unknown')) {
+            return res.status(429).json({ error: 'Слишком много попыток входа. Подождите и попробуйте снова.' });
+          }
+        }
+        return socialError(err, res, next);
+      }
+    }
+    try {
+      const result = await social.login({ nickname: req.body?.nickname, password: req.body?.password });
+      return res.json(result);
+    } catch (err) {
+      if (err.code === 'AUTH') {
+        if (!loginLimiter.allow(req.ip || 'unknown')) {
+          return res.status(429).json({ error: 'Слишком много попыток входа. Подождите и попробуйте снова.' });
+        }
+      }
+      return socialError(err, res, next);
+    }
+  }));
+
+  app.post('/api/auth/logout', wrap(async (req, res) => {
+    if (!social) return unavailable(res);
+    await social.logout(bearerToken(req));
+    return res.json({ ok: true });
+  }));
+
+  app.get('/api/me', wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return undefined;
+    const profile = await meta.getProfile(account.id);
+    return res.json({
+      account,
+      profile: profile ? await presentProfile(profile, account.id) : null,
+    });
+  }));
+
+  app.post('/api/me/plan', jsonBody, wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return undefined;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const forbidden = ['card', 'pan', 'cvc', 'cvv', 'number'];
+    if (Object.keys(body).some((key) => forbidden.includes(String(key).toLowerCase()))) {
+      return res.status(400).json({ error: 'Номер карты не принимается и не хранится' });
+    }
+    if (body.plan !== 'premium' && body.plan !== 'free') {
+      return res.status(400).json({ error: 'Нужен план premium или free' });
+    }
+    const next = await social.setPlan(account.id, body.plan);
+    return res.json({ account: next });
+  }));
+
+  app.get('/api/me/inbox', wrap(async (req, res) => {
+    const account = await requireAccount(req, res);
+    if (!account) return undefined;
+    const rows = await social.inbox(account.id);
+    const shares = [];
+    for (const row of rows) {
+      const video = await meta.get(row.videoId);
+      if (!video) continue;
+      shares.push({
+        ...row,
+        title: video.title,
+      });
+    }
+    return res.json({ shares });
+  }));
+
+  app.post('/api/profiles/:id/follow', wrap(async (req, res, next) => {
+    const account = await requireAccount(req, res);
+    if (!account) return undefined;
+    if (!ID_RE.test(req.params.id)) return res.status(400).json({ error: 'Некорректный идентификатор' });
+    const profile = await meta.getProfile(req.params.id);
+    if (!profile) return res.status(404).json({ error: 'Профиль не найден' });
+    try {
+      await social.follow(account.id, profile.id, true);
+      return res.json({ profile: await presentProfile(profile, account.id) });
+    } catch (err) {
+      return socialError(err, res, next);
+    }
+  }));
+
+  app.post('/api/profiles/:id/unfollow', wrap(async (req, res, next) => {
+    const account = await requireAccount(req, res);
+    if (!account) return undefined;
+    if (!ID_RE.test(req.params.id)) return res.status(400).json({ error: 'Некорректный идентификатор' });
+    const profile = await meta.getProfile(req.params.id);
+    if (!profile) return res.status(404).json({ error: 'Профиль не найден' });
+    try {
+      await social.follow(account.id, profile.id, false);
+      return res.json({ profile: await presentProfile(profile, account.id) });
+    } catch (err) {
+      return socialError(err, res, next);
+    }
+  }));
+
+  app.get('/api/videos/:id/comments', wrap(async (req, res) => {
+    if (!social || !meta) return unavailable(res);
+    if (!(await meta.get(req.params.id))) return res.status(404).json({ error: 'Видео не найдено' });
+    return res.json({ comments: await social.commentsFor(req.params.id) });
+  }));
+
+  app.post('/api/videos/:id/comments', (req, res, next) => {
+    if (!social || !meta || !storage) return unavailable(res);
+    const type = String(req.headers['content-type'] || '');
+    const finish = async ({ text, gif }) => {
+      try {
+        const account = await requireAccount(req, res);
+        if (!account) return undefined;
+        if (!(await meta.get(req.params.id))) return res.status(404).json({ error: 'Видео не найдено' });
+        const cleaned = cleanText(text || '', 500);
+        if (!cleaned && !gif) return res.status(400).json({ error: 'Напишите комментарий или приложите GIF' });
+        if (gif && !account.premium) {
+          return res.status(402).json({ error: 'GIF в комментариях доступны в МяуТап+' });
+        }
+        const comment = await social.addComment({
+          videoId: req.params.id,
+          accountId: account.id,
+          text: cleaned,
+          hasGif: Boolean(gif),
+        });
+        if (gif) {
+          await storage.putBuffer(`gifs/${comment.id}.gif`, gif.buffer, { contentType: 'image/gif' });
+        }
+        const listed = await social.commentsFor(req.params.id);
+        return res.status(201).json({ comment: listed.find((item) => item.id === comment.id) });
+      } catch (err) {
+        return socialError(err, res, next);
+      }
+    };
+    if (type.includes('application/json')) {
+      return jsonBody(req, res, () => {
+        finish({ text: req.body?.text, gif: null });
+      });
+    }
+    if (!type.includes('multipart/form-data')) {
+      return res.status(415).json({ error: 'Нужен JSON или форма' });
+    }
+    let parser;
+    try {
+      parser = Busboy({
+        headers: req.headers,
+        defParamCharset: 'utf8',
+        limits: { files: 1, fields: 4, fieldSize: 8 * 1024, parts: 4, fileSize: GIF_MAX },
+      });
+    } catch (err) {
+      console.error(err);
+      return res.status(400).json({ error: 'Некорректный запрос' });
+    }
+    const fields = {};
+    const gif = { buffer: null, error: null, chunks: [], size: 0 };
+    parser.on('field', (name, value) => {
+      if (name === 'text') fields.text = value;
+    });
+    parser.on('file', (name, stream) => {
+      if (name !== 'gif') {
+        stream.resume();
+        return;
+      }
+      stream.on('data', (chunk) => {
+        if (gif.error) return;
+        gif.size += chunk.length;
+        if (gif.size > GIF_MAX) {
+          gif.error = 'GIF больше 2 МБ';
+          gif.chunks = [];
+          return;
+        }
+        gif.chunks.push(chunk);
+      });
+      stream.on('limit', () => {
+        gif.error = 'GIF больше 2 МБ';
+        gif.chunks = [];
+      });
+      stream.on('end', () => {
+        if (gif.error || gif.chunks.length === 0) return;
+        const buffer = Buffer.concat(gif.chunks);
+        gif.chunks = [];
+        if (!sniffGif(buffer)) {
+          gif.error = 'Нужен файл GIF';
+          return;
+        }
+        gif.buffer = buffer;
+      });
+    });
+    parser.on('error', (err) => {
+      console.error(err);
+      if (!res.headersSent) res.status(400).json({ error: 'Некорректный запрос' });
+    });
+    parser.on('finish', () => {
+      if (gif.error) return res.status(400).json({ error: gif.error });
+      return finish({
+        text: fields.text,
+        gif: gif.buffer ? { buffer: gif.buffer } : null,
+      });
+    });
+    return req.pipe(parser);
+  });
+
+  app.get('/api/comments/:id/gif', wrap(async (req, res) => {
+    if (!social || !storage) return unavailable(res);
+    if (!ID_RE.test(req.params.id)) return res.status(400).json({ error: 'Некорректный идентификатор' });
+    const comment = await social.commentById(req.params.id);
+    if (!comment?.hasGif) return res.status(404).json({ error: 'GIF не найден' });
+    const opened = await storage.open(`gifs/${comment.id}.gif`, null);
+    if (!opened || opened.unsatisfiable) return res.status(404).json({ error: 'GIF не найден' });
+    res.status(200);
+    res.setHeader('Content-Type', 'image/gif');
+    res.setHeader('Content-Length', String(opened.contentLength));
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    pipeOut(res, asNodeStream(opened.stream));
+    return undefined;
+  }));
+
+  app.post('/api/videos/:id/share', jsonBody, wrap(async (req, res, next) => {
+    const account = await requireAccount(req, res);
+    if (!account) return undefined;
+    const video = await meta.get(req.params.id);
+    if (!video) return res.status(404).json({ error: 'Видео не найдено' });
+    const nickname = cleanText(req.body?.nickname, 40);
+    if (!nickname) return res.status(400).json({ error: 'Укажите ник' });
+    const recipient = await meta.profileByNickname(nickname);
+    if (!recipient) return res.status(404).json({ error: 'Профиль не найден' });
+    const recipientAccount = await social.accountById(recipient.id);
+    if (!recipientAccount) return res.status(404).json({ error: 'Этот человек ещё не зарегистрирован в МяуТап' });
+    try {
+      const row = await social.share({ videoId: video.id, fromId: account.id, toId: recipient.id });
+      return res.status(201).json({ share: { id: row.id, videoId: video.id, to: recipient.nickname } });
+    } catch (err) {
+      return socialError(err, res, next);
+    }
+  }));
 
   app.use((req, res) => {
     res.status(404).json({ error: 'Не найдено' });

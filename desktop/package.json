@@ -1,9 +1,9 @@
 {
-  "name": "videolenta",
-  "productName": "Видеолента",
-  "version": "1.1.1",
-  "description": "Общая лента видео",
-  "author": "Видеолента",
+  "name": "meowtap",
+  "productName": "МяуТап",
+  "version": "1.2.6",
+  "description": "МяуТап — общая лента видео",
+  "author": "МяуТап",
   "private": true,
   "main": "src/main.js",
   "scripts": {
@@ -12,8 +12,8 @@
   },
   "build": {
     "appId": "app.videolenta.desktop",
-    "productName": "Видеолента",
-    "executableName": "Videolenta",
+    "productName": "МяуТап",
+    "executableName": "MeowTap",
     "npmRebuild": false,
     "compression": "maximum",
     "electronLanguages": ["ru", "en-US"],
@@ -54,14 +54,14 @@
         "en_US"
       ],
       "displayLanguageSelector": false,
-      "shortcutName": "Видеолента",
-      "uninstallDisplayName": "Видеолента",
+      "shortcutName": "МяуТап",
+      "uninstallDisplayName": "МяуТап",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "artifactName": "Videolenta-Setup-${version}.${ext}"
+      "artifactName": "MeowTap-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "Videolenta-${version}-Portable.${ext}"
+      "artifactName": "MeowTap-${version}-Portable.${ext}"
     }
   },
   "devDependencies": {

@@ -11,6 +11,7 @@ import { createRateLimiter } from '../src/ratelimit.js';
 import { describeRange, parseRange } from '../src/range.js';
 import { cleanText, uploadKeyOk, videoExt } from '../src/util.js';
 import { createApp } from '../src/app.js';
+import { createMailer, mailChannel, mailSettings, mailWarnings } from '../src/mail.js';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -75,7 +76,37 @@ function diskConfig(dir, extra = {}) {
   return { ...config, ...extra };
 }
 
-async function postVideo(base, { title, nickname, key = 'test-key', filename = 'clip.mp4', data, thumb, profileId }) {
+function testMailer() {
+  const messages = [];
+  return {
+    configured: true,
+    messages,
+    async sendCode(message) {
+      messages.push(message);
+    },
+  };
+}
+
+async function registerAccount(base, mailer, { nickname, password = 'night-cat', email }) {
+  const asked = await fetch(`${base}/api/auth/email-code`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, purpose: 'register' }),
+  });
+  const askedBody = await asked.json();
+  assert.equal(asked.status, 200, JSON.stringify(askedBody));
+  const code = mailer.messages.at(-1)?.code;
+  const res = await fetch(`${base}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nickname, password, email, code }),
+  });
+  const json = await res.json();
+  assert.equal(res.status, 201, JSON.stringify(json));
+  return json;
+}
+
+async function postVideo(base, { title, nickname, key = 'test-key', filename = 'clip.mp4', data, thumb, profileId, token }) {
   const parts = [
     { name: 'title', value: title },
     { name: 'nickname', value: nickname },
@@ -89,7 +120,8 @@ async function postVideo(base, { title, nickname, key = 'test-key', filename = '
     method: 'POST',
     headers: {
       'content-type': payload.contentType,
-      'x-upload-key': key,
+      ...(key ? { 'x-upload-key': key } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
     },
     body: payload.body,
   });
@@ -154,17 +186,30 @@ test('missing S3 settings fall back to disk and uploads work without a key', asy
   assert.equal(config.storageBackend, 'disk');
   assert.equal(config.storageFallback, true);
   assert.equal(config.uploadKey, '');
-  const { app } = await createApp({ config });
+  const mailer = testMailer();
+  const { app } = await createApp({ config, mailer });
   const server = await listen(app);
   try {
     const health = await (await fetch(`${server.base}/health`)).json();
     assert.equal(health.configured, true);
     assert.equal(health.storage, 'disk');
     assert.equal(health.uploadKeyRequired, false);
+    const anonymous = await postVideo(server.base, {
+      title: 'Без ключа',
+      nickname: 'Маша',
+      key: '',
+      data: videoBytes(256, 11),
+    });
+    assert.equal(anonymous.status, 401);
+    const account = await registerAccount(server.base, mailer, {
+      nickname: 'Маша',
+      email: 'masha@example.com',
+    });
     const uploaded = await postVideo(server.base, {
       title: 'Без ключа',
       nickname: 'Маша',
       key: '',
+      token: account.token,
       data: videoBytes(256, 11),
     });
     assert.equal(uploaded.status, 201, JSON.stringify(uploaded.json));
@@ -179,10 +224,14 @@ test('missing S3 settings fall back to disk and uploads work without a key', asy
 test('upload, shared feed, range stream, thumbnail, restart', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'videolenta-'));
   const config = diskConfig(dir);
-  const { app } = await createApp({ config });
+  const mailer = testMailer();
+  const { app } = await createApp({ config, mailer });
   const server = await listen(app);
   const first = videoBytes(48 * 1024, 3);
   const second = videoBytes(8 * 1024, 9);
+  const masha = await registerAccount(server.base, mailer, { nickname: 'Маша', email: 'masha@example.com' });
+  const ilya = await registerAccount(server.base, mailer, { nickname: 'Илья', email: 'ilya@example.com' });
+  const lena = await registerAccount(server.base, mailer, { nickname: 'Лена', email: 'lena@example.com' });
 
   try {
     const health = await fetch(`${server.base}/health`);
@@ -200,6 +249,7 @@ test('upload, shared feed, range stream, thumbnail, restart', async () => {
     const created = await postVideo(server.base, {
       title: '  Ночной\nкадр  ',
       nickname: 'Маша',
+      token: masha.token,
       data: first,
       thumb: PNG,
       filename: 'ночной.mp4',
@@ -215,6 +265,7 @@ test('upload, shared feed, range stream, thumbnail, restart', async () => {
     const other = await postVideo(server.base, {
       title: 'Второй ролик',
       nickname: 'Илья',
+      token: ilya.token,
       data: second,
       filename: 'second.webm',
     });
@@ -230,7 +281,7 @@ test('upload, shared feed, range stream, thumbnail, restart', async () => {
     fd.append('video', new File([videoBytes(4096, 1)], 'клип.mp4', { type: 'video/mp4' }));
     const viaForm = await fetch(`${server.base}/api/videos`, {
       method: 'POST',
-      headers: { 'x-upload-key': 'test-key' },
+      headers: { 'x-upload-key': 'test-key', authorization: `Bearer ${lena.token}` },
       body: fd,
     });
     const viaFormBody = await viaForm.json();
@@ -288,6 +339,7 @@ test('upload, shared feed, range stream, thumbnail, restart', async () => {
       title: 'Чужое',
       nickname: 'Кто-то',
       key: 'wrong',
+      token: masha.token,
       data: videoBytes(128, 2),
     });
     assert.equal(denied.status, 401);
@@ -296,6 +348,7 @@ test('upload, shared feed, range stream, thumbnail, restart', async () => {
       title: 'Архив',
       nickname: 'Маша',
       filename: 'notes.exe',
+      token: masha.token,
       data: videoBytes(128, 4),
     });
     assert.equal(badType.status, 400);
@@ -303,6 +356,7 @@ test('upload, shared feed, range stream, thumbnail, restart', async () => {
     const noTitle = await postVideo(server.base, {
       title: '   ',
       nickname: 'Маша',
+      token: masha.token,
       data: videoBytes(128, 5),
     });
     assert.equal(noTitle.status, 400);
@@ -332,12 +386,15 @@ test('upload, shared feed, range stream, thumbnail, restart', async () => {
 test('rejects oversized uploads and rate-limits an address', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'videolenta-limit-'));
   const config = diskConfig(dir, { maxUploadBytes: 100, maxUploadMb: 1 });
-  const { app } = await createApp({ config });
+  const mailer = testMailer();
+  const { app } = await createApp({ config, mailer });
   const server = await listen(app);
+  const account = await registerAccount(server.base, mailer, { nickname: 'Маша', email: 'masha@example.com' });
   try {
     const tooBig = await postVideo(server.base, {
       title: 'Большой',
       nickname: 'Маша',
+      token: account.token,
       data: videoBytes(250, 6),
     });
     assert.equal(tooBig.status, 413, JSON.stringify(tooBig.json));
@@ -350,24 +407,33 @@ test('rejects oversized uploads and rate-limits an address', async () => {
   }
 
   const limitedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'videolenta-rate-'));
+  const limitedMailer = testMailer();
   const limited = await createApp({
     config: diskConfig(limitedDir, { rateLimitUploads: 2, rateLimitGlobal: 10 }),
+    mailer: limitedMailer,
   });
   const limitedServer = await listen(limited.app);
+  const limitedAccount = await registerAccount(limitedServer.base, limitedMailer, {
+    nickname: 'Маша',
+    email: 'masha@example.com',
+  });
   try {
     const ok1 = await postVideo(limitedServer.base, {
       title: 'Раз',
       nickname: 'Маша',
+      token: limitedAccount.token,
       data: videoBytes(64, 1),
     });
     const ok2 = await postVideo(limitedServer.base, {
       title: 'Два',
       nickname: 'Маша',
+      token: limitedAccount.token,
       data: videoBytes(64, 2),
     });
     const blocked = await postVideo(limitedServer.base, {
       title: 'Три',
       nickname: 'Маша',
+      token: limitedAccount.token,
       data: videoBytes(64, 3),
     });
     assert.equal(ok1.status, 201);
@@ -383,9 +449,11 @@ test('profiles, unique nicknames, likes and views survive restart', async () => 
   const config = diskConfig(dir);
   const alice = '11111111-1111-4111-8111-111111111111';
   const bob = '22222222-2222-4222-8222-222222222222';
-  const { app } = await createApp({ config });
+  const mailer = testMailer();
+  const { app } = await createApp({ config, mailer });
   const server = await listen(app);
   let videoId = '';
+  const author = await registerAccount(server.base, mailer, { nickname: 'Автор', email: 'author@example.com' });
   try {
     const created = await fetch(`${server.base}/api/profiles/${alice}`, {
       method: 'PUT',
@@ -432,22 +500,22 @@ test('profiles, unique nicknames, likes and views survive restart', async () => 
     const uploaded = await postVideo(server.base, {
       title: 'Ночной кадр',
       nickname: 'Маша',
-      profileId: alice,
+      token: author.token,
       data: videoBytes(1024, 7),
     });
     assert.equal(uploaded.status, 201, JSON.stringify(uploaded.json));
-    assert.equal(uploaded.json.video.profileId, alice);
+    assert.equal(uploaded.json.video.profileId, author.account.id);
+    assert.equal(uploaded.json.video.nickname, 'Автор');
     assert.equal(uploaded.json.video.likes, 0);
     assert.equal(uploaded.json.video.views, 0);
     videoId = uploaded.json.video.id;
 
     const clash = await postVideo(server.base, {
-      title: 'Чужое имя',
+      title: 'Без входа',
       nickname: 'Маша',
-      profileId: bob,
       data: videoBytes(128, 8),
     });
-    assert.equal(clash.status, 409);
+    assert.equal(clash.status, 401);
 
     async function react(action, deviceId) {
       const res = await fetch(`${server.base}/api/videos/${videoId}/${action}`, {
@@ -481,12 +549,12 @@ test('profiles, unique nicknames, likes and views survive restart', async () => 
     assert.equal(card.liked, true);
     assert.equal(card.likes, 1);
     assert.equal(card.views, 2);
-    assert.equal(card.avatarUrl.includes('/api/profiles/'), true);
+    assert.equal(card.profileId, author.account.id);
 
-    const profile = await (await fetch(`${server.base}/api/profiles/${alice}`)).json();
+    const profile = await (await fetch(`${server.base}/api/profiles/${author.account.id}`)).json();
     assert.equal(profile.profile.videoCount, 1);
     assert.equal(profile.profile.likeCount, 1);
-    const own = await (await fetch(`${server.base}/api/profiles/${alice}/videos`)).json();
+    const own = await (await fetch(`${server.base}/api/profiles/${author.account.id}/videos`)).json();
     assert.equal(own.videos.length, 1);
     assert.equal(own.videos[0].title, 'Ночной кадр');
 
@@ -509,4 +577,375 @@ test('profiles, unique nicknames, likes and views survive restart', async () => 
   } finally {
     await again.close();
   }
+});
+
+const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+
+test('accounts, premium GIF comments, follows and shares', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-auth-'));
+  const config = diskConfig(dir, { uploadKey: '' });
+  const mailer = testMailer();
+  const { app } = await createApp({ config, mailer });
+  const server = await listen(app);
+  try {
+    const created = await registerAccount(server.base, mailer, {
+      nickname: 'Маша',
+      email: 'masha@example.com',
+    });
+    assert.equal(created.account.email, 'masha@example.com');
+    assert.equal(created.account.premium, false);
+    assert.equal(created.account.plan, 'free');
+    assert.equal(typeof created.token, 'string');
+    assert.equal(created.account.salt, undefined);
+    assert.equal(created.account.hash, undefined);
+
+    const wrong = await fetch(`${server.base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ nickname: 'Маша', password: 'wrong-pass' }),
+    });
+    assert.equal(wrong.status, 401);
+
+    const codeAsk = await fetch(`${server.base}/api/auth/email-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'other@example.com', purpose: 'register' }),
+    });
+    assert.equal(codeAsk.status, 200);
+    const taken = await fetch(`${server.base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        nickname: 'маша',
+        password: 'night-cat',
+        email: 'other@example.com',
+        code: mailer.messages.at(-1).code,
+      }),
+    });
+    assert.equal(taken.status, 409);
+
+    const auth = { authorization: `Bearer ${created.token}` };
+    const me = await fetch(`${server.base}/api/me`, { headers: auth });
+    const meBody = await me.json();
+    assert.equal(me.status, 200);
+    assert.equal(meBody.profile.nickname, 'Маша');
+    assert.equal(meBody.profile.followers, 0);
+
+    const locked = await fetch(`${server.base}/api/profiles/${created.account.id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ nickname: 'Маша', bio: 'чужая правка' }),
+    });
+    assert.equal(locked.status, 401);
+
+    const edited = await fetch(`${server.base}/api/profiles/${created.account.id}`, {
+      method: 'PUT',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ nickname: 'Маша', bio: 'Ночные ролики' }),
+    });
+    const editedBody = await edited.json();
+    assert.equal(edited.status, 200, JSON.stringify(editedBody));
+    assert.equal(editedBody.profile.bio, 'Ночные ролики');
+
+    const uploaded = await postVideo(server.base, {
+      title: 'Ночь',
+      nickname: 'Маша',
+      key: '',
+      token: created.token,
+      profileId: created.account.id,
+      data: videoBytes(256, 4),
+    });
+    assert.equal(uploaded.status, 201, JSON.stringify(uploaded.json));
+    const videoId = uploaded.json.video.id;
+
+    const anon = await fetch(`${server.base}/api/videos/${videoId}/comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'привет' }),
+    });
+    assert.equal(anon.status, 401);
+
+    const textComment = await fetch(`${server.base}/api/videos/${videoId}/comments`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'мяу' }),
+    });
+    const textBody = await textComment.json();
+    assert.equal(textComment.status, 201, JSON.stringify(textBody));
+    assert.equal(textBody.comment.text, 'мяу');
+    assert.equal(textBody.comment.author.nickname, 'Маша');
+
+    const gifEarly = multipart([
+      { name: 'text', value: '' },
+      { name: 'gif', file: 'tap.gif', type: 'image/gif', data: GIF },
+    ]);
+    const blockedGif = await fetch(`${server.base}/api/videos/${videoId}/comments`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': gifEarly.contentType },
+      body: gifEarly.body,
+    });
+    assert.equal(blockedGif.status, 402);
+
+    const cards = await fetch(`${server.base}/api/me/plan`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ plan: 'premium', card: '4242424242424242' }),
+    });
+    assert.equal(cards.status, 400);
+
+    const upgrade = await fetch(`${server.base}/api/me/plan`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ plan: 'premium' }),
+    });
+    const upgradeBody = await upgrade.json();
+    assert.equal(upgrade.status, 200, JSON.stringify(upgradeBody));
+    assert.equal(upgradeBody.account.premium, true);
+
+    const gifOk = await fetch(`${server.base}/api/videos/${videoId}/comments`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': gifEarly.contentType },
+      body: gifEarly.body,
+    });
+    const gifBody = await gifOk.json();
+    assert.equal(gifOk.status, 201, JSON.stringify(gifBody));
+    assert.ok(gifBody.comment.gifUrl);
+    const gifFile = await fetch(`${server.base}${gifBody.comment.gifUrl}`);
+    assert.equal(gifFile.status, 200);
+    assert.equal(gifFile.headers.get('content-type'), 'image/gif');
+    assert.deepEqual(Buffer.from(await gifFile.arrayBuffer()), GIF);
+
+    const ilya = await registerAccount(server.base, mailer, {
+      nickname: 'Илья',
+      email: 'ilya@example.com',
+    });
+
+    const share = await fetch(`${server.base}/api/videos/${videoId}/share`, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ nickname: 'Илья' }),
+    });
+    const shareBody = await share.json();
+    assert.equal(share.status, 201, JSON.stringify(shareBody));
+
+    const inbox = await fetch(`${server.base}/api/me/inbox`, {
+      headers: { authorization: `Bearer ${ilya.token}` },
+    });
+    const inboxBody = await inbox.json();
+    assert.equal(inbox.status, 200, JSON.stringify(inboxBody));
+    assert.equal(inboxBody.shares.length, 1);
+    assert.equal(inboxBody.shares[0].title, 'Ночь');
+    assert.equal(inboxBody.shares[0].from.nickname, 'Маша');
+
+    const follow = await fetch(`${server.base}/api/profiles/${ilya.account.id}/follow`, {
+      method: 'POST',
+      headers: auth,
+    });
+    const followBody = await follow.json();
+    assert.equal(follow.status, 200, JSON.stringify(followBody));
+    assert.equal(followBody.profile.followers, 1);
+    assert.equal(followBody.profile.followed, true);
+
+    const loggedOut = await fetch(`${server.base}/api/auth/logout`, {
+      method: 'POST',
+      headers: auth,
+    });
+    assert.equal(loggedOut.status, 200);
+    const after = await fetch(`${server.base}/api/me`, { headers: auth });
+    assert.equal(after.status, 401);
+  } finally {
+    await server.close();
+  }
+});
+
+test('privacy page, upload auth and Resend confirmation codes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-mail-'));
+  const plain = await createApp({ config: diskConfig(dir, { uploadKey: '' }) });
+  const plainServer = await listen(plain.app);
+  try {
+    const page = await fetch(`${plainServer.base}/privacy-policy`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type'), /html/);
+    const html = await page.text();
+    assert.match(html, /МяуТап/);
+    assert.match(html, /MeowTap/);
+    assert.match(html, /не передаём его третьим лицам|не передаём адрес|не продаём адрес/);
+    const redirect = await fetch(`${plainServer.base}/privacy`, { redirect: 'manual' });
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.get('location'), '/privacy-policy');
+    const blocked = await postVideo(plainServer.base, {
+      title: 'Гость',
+      nickname: 'Гость',
+      key: '',
+      data: videoBytes(32, 1),
+    });
+    assert.equal(blocked.status, 401);
+    const unsent = await fetch(`${plainServer.base}/api/auth/email-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'person@example.com', purpose: 'register' }),
+    });
+    const unsentBody = await unsent.json();
+    assert.equal(unsent.status, 503, JSON.stringify(unsentBody));
+    assert.match(unsentBody.error, /не настроена/);
+  } finally {
+    await plainServer.close();
+  }
+
+  const calls = [];
+  const mailer = createMailer({
+    apiKey: 're_test',
+    from: 'МяуТап <codes@meowtap.test>',
+  }, async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, status: 200, json: async () => ({ id: 'email_123' }), text: async () => '' };
+  });
+  await mailer.sendCode({ to: 'person@example.com', code: '123456', purpose: 'register' });
+  assert.equal(calls[0].url, 'https://api.resend.com/emails');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer re_test');
+  assert.match(calls[0].init.headers['Idempotency-Key'], /^[0-9a-f-]{36}$/i);
+  const message = JSON.parse(calls[0].init.body);
+  assert.equal(message.from, 'МяуТап <codes@meowtap.test>');
+  assert.deepEqual(message.to, ['person@example.com']);
+  assert.match(message.text, /123456/);
+  assert.match(message.html, /123456/);
+
+  let attempts = 0;
+  const flaky = createMailer({ apiKey: 're_test', from: 'МяуТап <onboarding@resend.dev>' }, async () => {
+    attempts += 1;
+    if (attempts === 1) return { ok: false, status: 500, text: async () => 'down', json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => ({ id: 'email_retry' }), text: async () => '' };
+  });
+  await flaky.sendCode({ to: 'person@example.com', code: '654321', purpose: 'login' });
+  assert.equal(attempts, 2);
+
+  let rejected = 0;
+  const clientError = createMailer({ apiKey: 're_test', from: 'МяуТап <onboarding@resend.dev>' }, async () => {
+    rejected += 1;
+    return { ok: false, status: 422, text: async () => 'bad', json: async () => ({}) };
+  });
+  await assert.rejects(
+    () => clientError.sendCode({ to: 'person@example.com', code: '111111', purpose: 'register' }),
+    (err) => err.code === 'MAIL_FAILED',
+  );
+  assert.equal(rejected, 1);
+
+  const bare = createMailer({ apiKey: '', from: '' });
+  await assert.rejects(
+    () => bare.sendCode({ to: 'a@b.c', code: '000000', purpose: 'register' }),
+    (err) => err.code === 'MAIL_UNCONFIGURED',
+  );
+
+  const expiredDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-code-'));
+  const expiredMailer = testMailer();
+  const expired = await createApp({
+    config: diskConfig(expiredDir, { uploadKey: '', mail: { codeTtlMs: 0 } }),
+    mailer: expiredMailer,
+  });
+  const expiredServer = await listen(expired.app);
+  try {
+    const asked = await fetch(`${expiredServer.base}/api/auth/email-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'late@example.com', purpose: 'register' }),
+    });
+    assert.equal(asked.status, 200);
+    const late = await fetch(`${expiredServer.base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        nickname: 'Поздний',
+        password: 'night-cat',
+        email: 'late@example.com',
+        code: expiredMailer.messages.at(-1).code,
+      }),
+    });
+    const lateBody = await late.json();
+    assert.equal(late.status, 400, JSON.stringify(lateBody));
+    assert.match(lateBody.error, /истёк/);
+  } finally {
+    await expiredServer.close();
+  }
+});
+
+test('Gmail SMTP sends the code and takes priority over Resend', async () => {
+  const parsed = mailSettings({
+    SMTP_USER: ' example@gmail.com ',
+    SMTP_PASS: 'abcd efgh ijkl mnop',
+    SMTP_FROM_NAME: '',
+    RESEND_API_KEY: 're_fallback',
+    RESEND_FROM_EMAIL: 'codes@meowtap.test',
+  });
+  assert.equal(parsed.smtp.user, 'example@gmail.com');
+  assert.equal(parsed.smtp.pass, 'abcdefghijklmnop');
+  assert.equal(parsed.smtp.host, 'smtp.gmail.com');
+  assert.equal(parsed.smtp.port, 465);
+  assert.equal(parsed.smtp.fromName, 'МяуТап');
+  assert.equal(mailChannel(parsed), 'Gmail SMTP');
+  assert.deepEqual(mailWarnings(parsed), []);
+
+  const starTls = mailSettings({ SMTP_USER: 'a@gmail.com', SMTP_PASS: 'x', SMTP_PORT: '587' });
+  assert.equal(starTls.smtp.port, 587);
+
+  const transports = [];
+  let fetched = 0;
+  const smtp = createMailer({
+    smtp: { user: 'example@gmail.com', pass: 'abcd efgh ijkl mnop', port: 465, fromName: 'МяуТап' },
+    apiKey: 're_should_not_run',
+    from: 'МяуТап <onboarding@resend.dev>',
+  }, async () => {
+    fetched += 1;
+    throw new Error('Resend не должен вызываться, пока задан SMTP');
+  }, (options) => {
+    transports.push(options);
+    return {
+      sendMail: async (message) => {
+        transports.at(-1).message = message;
+        return { messageId: '<code@gmail.com>' };
+      },
+    };
+  });
+  await smtp.sendCode({ to: 'person@example.com', code: '123456', purpose: 'register' });
+  assert.equal(fetched, 0);
+  assert.equal(transports.length, 1);
+  assert.equal(transports[0].host, 'smtp.gmail.com');
+  assert.equal(transports[0].port, 465);
+  assert.equal(transports[0].secure, true);
+  assert.equal(transports[0].requireTLS, false);
+  assert.equal(transports[0].auth.user, 'example@gmail.com');
+  assert.equal(transports[0].auth.pass, 'abcdefghijklmnop');
+  assert.equal(transports[0].message.from, 'МяуТап <example@gmail.com>');
+  assert.equal(transports[0].message.to, 'person@example.com');
+  assert.match(transports[0].message.html, /123456/);
+  assert.match(transports[0].message.text, /123456/);
+
+  const starttlsCalls = [];
+  const starttls = createMailer({
+    smtp: { user: 'example@gmail.com', pass: 'secret', host: 'smtp.gmail.com', port: 587 },
+  }, fetch, (options) => {
+    starttlsCalls.push(options);
+    return { sendMail: async () => ({ messageId: '<tls@gmail.com>' }) };
+  });
+  await starttls.sendCode({ to: 'person@example.com', code: '654321', purpose: 'login' });
+  assert.equal(starttlsCalls[0].port, 587);
+  assert.equal(starttlsCalls[0].secure, false);
+  assert.equal(starttlsCalls[0].requireTLS, true);
+
+  const logs = [];
+  const original = console.error;
+  console.error = (...args) => logs.push(args.join(' '));
+  try {
+    const bare = createMailer({ apiKey: '', from: '', smtp: { user: '', pass: '' } });
+    await assert.rejects(
+      () => bare.sendCode({ to: 'a@b.c', code: '000000', purpose: 'register' }),
+      (err) => err.code === 'MAIL_UNCONFIGURED' && /не настроена/.test(err.message),
+    );
+  } finally {
+    console.error = original;
+  }
+  assert.match(logs.join('\n'), /SMTP_USER/);
+  assert.match(logs.join('\n'), /SMTP_PASS/);
+  assert.match(logs.join('\n'), /RESEND_API_KEY/);
+  assert.equal(mailChannel({ apiKey: 're_only' }), 'Resend');
+  assert.match(mailWarnings({ smtp: { user: 'a@gmail.com', pass: '' }, apiKey: 're_only' }).join('\n'), /SMTP_PASS/);
 });
