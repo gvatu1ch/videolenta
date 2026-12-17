@@ -22,9 +22,19 @@ const defaults = {
   nickname: '',
   uploadKey: '',
   muted: false,
+  autoplay: true,
+  startMuted: false,
+  loop: true,
+  volume: 1,
   authToken: '',
   guest: false,
 };
+
+function clampVolume(value, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(1, Math.max(0, number));
+}
 
 function cleanToken(value, fallback) {
   if (value === '') return '';
@@ -54,6 +64,10 @@ function readSettings() {
     nickname: typeof parsed.nickname === 'string' ? parsed.nickname.slice(0, 40) : '',
     uploadKey: typeof parsed.uploadKey === 'string' ? parsed.uploadKey.slice(0, 200) : '',
     muted: Boolean(parsed.muted),
+    autoplay: parsed.autoplay !== false,
+    startMuted: Boolean(parsed.startMuted),
+    loop: parsed.loop !== false,
+    volume: clampVolume(parsed.volume, 1),
     authToken: cleanToken(parsed.authToken, ''),
     guest: Boolean(parsed.guest),
     deviceId,
@@ -77,7 +91,7 @@ function createWindow() {
     height: 840,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: '#000000',
+    backgroundColor: '#090a0d',
     title: 'МяуТап',
     autoHideMenuBar: true,
     show: false,
@@ -116,12 +130,23 @@ ipcMain.handle('settings:set', (_event, incoming) => {
     nickname: String(incoming?.nickname ?? current.nickname).trim().slice(0, 40),
     uploadKey: String(incoming?.uploadKey ?? current.uploadKey).trim().slice(0, 200),
     muted: typeof incoming?.muted === 'boolean' ? incoming.muted : current.muted,
+    autoplay: typeof incoming?.autoplay === 'boolean' ? incoming.autoplay : current.autoplay !== false,
+    startMuted: typeof incoming?.startMuted === 'boolean' ? incoming.startMuted : Boolean(current.startMuted),
+    loop: typeof incoming?.loop === 'boolean' ? incoming.loop : current.loop !== false,
+    volume: clampVolume(incoming?.volume ?? current.volume, current.volume ?? 1),
     authToken: cleanToken(incoming?.authToken, current.authToken),
     guest: typeof incoming?.guest === 'boolean' ? incoming.guest : current.guest,
     deviceId: current.deviceId,
   };
   writeSettings(next);
   return { ok: true, settings: { ...next, version: pkg.version } };
+});
+
+ipcMain.handle('shell:open', async (_event, url) => {
+  const target = String(url || '');
+  if (!/^https?:\/\//i.test(target)) return false;
+  await shell.openExternal(target);
+  return true;
 });
 
 ipcMain.handle('clipboard:write', (_event, text) => {

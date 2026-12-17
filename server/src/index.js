@@ -1,6 +1,6 @@
 import { createApp } from './app.js';
 import { loadConfig, storageProblems } from './config.js';
-import { mailChannel, mailWarnings } from './mail.js';
+import { googleConfigured } from './google.js';
 
 const config = loadConfig();
 const { app } = await createApp({ config });
@@ -13,8 +13,7 @@ const server = app.listen(config.port, '0.0.0.0', () => {
   const where = config.storageBackend === 'disk' ? ` (${config.dataDir})` : ` (${config.s3.bucket})`;
   console.log(`Хранилище: ${config.storageBackend}${where}${config.storageFallback ? ', S3 не задан, файлы только до перезапуска' : ''}`);
   console.log(`Ключ загрузки: ${config.uploadKey ? 'включён' : 'выключен'}`);
-  console.log(`Почта: ${mailChannel(config.mail)}`);
-  for (const line of mailWarnings(config.mail)) console.error(line);
+  console.log(`Вход через Google: ${googleConfigured(config.google) ? 'настроен' : 'не настроен'}`);
   console.log(`Лимит размера: ${config.maxUploadMb} МБ`);
   if (problems.length) {
     console.error(`Хранилище не настроено. Задайте: ${problems.join(', ')}`);

@@ -5,9 +5,10 @@ const bridge = window.videolenta || browserBridge();
 
 const $ = (id) => document.getElementById(id);
 const uploadDialog = $('upload-dialog');
-const settingsDialog = $('settings-dialog');
 const grabber = $('grabber');
 const scroller = $('reel-scroller');
+const APP_VERSION = '1.3.0';
+const BANNERS = ['#ff5a36', '#7c5cff', '#3dd6c6', '#f5b942', '#5aa6ff', '#ef5da8'];
 
 const state = {
   settings: {
@@ -15,11 +16,16 @@ const state = {
     nickname: '',
     uploadKey: '',
     muted: false,
+    autoplay: true,
+    startMuted: false,
+    loop: true,
+    volume: 1,
     deviceId: '',
-    version: '1.2.7',
+    version: APP_VERSION,
     authToken: '',
     guest: false,
   },
+  banner: '#ff5a36',
   account: null,
   authMode: 'login',
   shareVideo: null,
@@ -72,15 +78,20 @@ function browserBridge() {
       saved.serverUrl = serverUrl;
       localStorage.setItem(key, JSON.stringify(saved));
     }
+    const volume = Number(saved.volume);
     return {
       serverUrl,
       nickname: saved.nickname || '',
       uploadKey: saved.uploadKey || '',
       muted: Boolean(saved.muted),
+      autoplay: saved.autoplay !== false,
+      startMuted: Boolean(saved.startMuted),
+      loop: saved.loop !== false,
+      volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1,
       deviceId: saved.deviceId,
       authToken: /^[a-f0-9]{64}$/i.test(saved.authToken || '') ? saved.authToken : '',
       guest: Boolean(saved.guest),
-      version: '1.2.7',
+      version: APP_VERSION,
     };
   }
   return {
@@ -97,15 +108,20 @@ function browserBridge() {
       const token = next.authToken === ''
         ? ''
         : (/^[a-f0-9]{64}$/i.test(next.authToken || '') ? next.authToken : current.authToken);
+      const volume = Number(next.volume ?? current.volume);
       const settings = {
         serverUrl,
         nickname: String(next.nickname ?? current.nickname).trim().slice(0, 40),
         uploadKey: String(next.uploadKey ?? current.uploadKey).trim().slice(0, 200),
         muted: typeof next.muted === 'boolean' ? next.muted : current.muted,
+        autoplay: typeof next.autoplay === 'boolean' ? next.autoplay : current.autoplay !== false,
+        startMuted: typeof next.startMuted === 'boolean' ? next.startMuted : Boolean(current.startMuted),
+        loop: typeof next.loop === 'boolean' ? next.loop : current.loop !== false,
+        volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1,
         authToken: token,
         guest: typeof next.guest === 'boolean' ? next.guest : current.guest,
         deviceId: current.deviceId,
-        version: '1.2.7',
+        version: APP_VERSION,
       };
       localStorage.setItem(key, JSON.stringify(settings));
       return { ok: true, settings };
@@ -134,6 +150,12 @@ function serverUrl() {
 
 function api(path) {
   return serverUrl() + path;
+}
+
+function mediaUrl(url) {
+  if (!url) return '';
+  if (/^https?:\/\//i.test(url)) return url;
+  return api(url);
 }
 
 function esc(value) {
@@ -274,17 +296,18 @@ function showScreen(name) {
   $('screen-reels').hidden = name !== 'reels';
   $('screen-grid').hidden = name !== 'grid';
   $('screen-profile').hidden = name !== 'profile';
-  $('screen-me').hidden = name !== 'me';
+  $('screen-settings').hidden = name !== 'settings';
   $('nav-reels').classList.toggle('active', name === 'reels');
   $('nav-grid').classList.toggle('active', name === 'grid');
-  $('nav-me').classList.toggle('active', name === 'me');
+  $('nav-me').classList.toggle('active', name === 'profile');
+  $('nav-settings').classList.toggle('active', name === 'settings');
   if (name !== 'reels') pauseAllReels();
   if (name === 'reels') activateReel();
 }
 
 function avatarMarkup(video, className) {
   if (video.avatarUrl) {
-    return `<img class="${className}" src="${esc(api(video.avatarUrl))}" alt="" />`;
+    return `<img class="${className}" src="${esc(mediaUrl(video.avatarUrl))}" alt="" />`;
   }
   const letter = (video.nickname || '?').slice(0, 1).toLocaleUpperCase('ru');
   return `<span class="${className} mini">${esc(letter)}</span>`;
@@ -357,13 +380,13 @@ function heartSvg() {
 function slideHtml(video) {
   const letter = (video.nickname || '?').slice(0, 1).toLocaleUpperCase('ru');
   const avatar = video.avatarUrl
-    ? `<img class="reel-avatar" src="${esc(api(video.avatarUrl))}" alt="" />`
+    ? `<img class="reel-avatar" src="${esc(mediaUrl(video.avatarUrl))}" alt="" />`
     : `<span class="reel-avatar letter">${esc(letter)}</span>`;
   return `<article class="reel" data-id="${esc(video.id)}">
     <video class="reel-blur" muted playsinline loop preload="none"></video>
     <div class="reel-stage">
       <div class="reel-frame">
-        <video class="reel-video" playsinline loop preload="metadata"></video>
+        <video class="reel-video" playsinline ${state.settings.loop === false ? '' : 'loop'} preload="metadata"></video>
         <div class="reel-play" aria-hidden="true"><svg class="mark-play" viewBox="0 0 24 24"><path d="M8.7 6.2v11.6L18.6 12z"/></svg><svg class="mark-pause" viewBox="0 0 24 24" hidden><rect x="7.2" y="6.4" width="3.2" height="11.2" rx="0.4"/><rect x="13.6" y="6.4" width="3.2" height="11.2" rx="0.4"/></svg></div>
         <div class="reel-actions">
           <button type="button" data-action="profile" aria-label="Профиль ${esc(video.nickname)}">${avatar}</button>
@@ -374,6 +397,7 @@ function slideHtml(video) {
           <button type="button" data-action="comments" aria-label="Комментарии"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.4h10.2A2.6 2.6 0 0 1 19.8 8v6.1a2.6 2.6 0 0 1-2.6 2.6H10l-3.8 3.2V16.7H7A2.6 2.6 0 0 1 4.4 14.1V8A2.6 2.6 0 0 1 7 5.4z"/></svg></button>
           <button type="button" data-action="share" aria-label="Репост"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 4.8 19.6 10.4 13.2 16"/><path d="M19.2 10.4H9.6A5.2 5.2 0 0 0 4.4 15.6V19.2"/></svg></button>
           <button type="button" data-action="mute" aria-label="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.4 9.2h3L12 5.4v13.2l-4.6-3.8h-3A1 1 0 0 1 3.2 13.8v-3.6a1 1 0 0 1 1.2-1z"/><path data-wave d="M16 8.6a4.4 4.4 0 0 1 0 6.8"/><path data-wave d="M18.2 6.4a7.2 7.2 0 0 1 0 11.2"/></svg></button>
+          <input class="reel-volume" type="range" min="0" max="100" value="${Math.round((state.settings.volume ?? 1) * 100)}" aria-label="Громкость" />
         </div>
         <div class="reel-caption">
           <button type="button" class="reel-nick" data-action="profile">@${esc(video.nickname)}</button>
@@ -458,10 +482,19 @@ function activateReel() {
       blur.load();
     }
     if (index === state.reelIndex) {
-      main.muted = state.settings.muted;
+      const volume = Number.isFinite(state.settings.volume) ? state.settings.volume : 1;
+      main.loop = state.settings.loop !== false;
+      blur.loop = state.settings.loop !== false;
+      main.volume = volume;
+      main.muted = Boolean(state.settings.muted) || volume === 0;
       blur.muted = true;
-      main.play().catch(() => {});
-      blur.play().catch(() => {});
+      if (state.settings.autoplay === false) {
+        main.pause();
+        blur.pause();
+      } else {
+        main.play().catch(() => {});
+        blur.play().catch(() => {});
+      }
       paintPlay(slide, main);
       paintMute(slide);
       registerView(video);
@@ -473,8 +506,12 @@ function activateReel() {
 }
 
 function paintMute(slide) {
-  const wave = slide.querySelector('[data-wave]');
-  if (wave) wave.style.opacity = state.settings.muted ? '0.25' : '1';
+  const wave = slide.querySelectorAll('[data-wave]');
+  wave.forEach((path) => { path.style.opacity = state.settings.muted ? '0.25' : '1'; });
+  const slider = slide.querySelector('.reel-volume');
+  if (slider && document.activeElement !== slider) {
+    slider.value = String(Math.round((state.settings.muted ? 0 : (state.settings.volume ?? 1)) * 100));
+  }
 }
 
 function currentSlide() {
@@ -540,6 +577,11 @@ async function postJson(path, body) {
 }
 
 async function setLike(video, liked) {
+  if (!state.account) {
+    toast('Чтобы поставить лайк, войдите через Google');
+    showAuth();
+    return;
+  }
   const action = liked ? 'like' : 'unlike';
   const data = await postJson(`/api/videos/${video.id}/${action}`, { deviceId: actorId() });
   video.liked = data.liked;
@@ -620,24 +662,35 @@ async function openProfile({ profileId, nickname }) {
       return;
     }
   }
-  const letter = (profile.nickname || '?').slice(0, 1).toLocaleUpperCase('ru');
+  const letter = (profile.displayName || profile.nickname || '?').slice(0, 1).toLocaleUpperCase('ru');
   const avatar = profile.avatarUrl
-    ? `<img src="${esc(api(profile.avatarUrl))}" alt="" />`
+    ? `<img src="${esc(mediaUrl(profile.avatarUrl))}" alt="" />`
     : `<span class="avatar-letter big">${esc(letter)}</span>`;
   const badge = profile.premium ? '<span class="plus">МяуТап+</span>' : '';
   const mine = state.account && profile.id === state.account.id;
   const follow = state.account && profile.id && !mine
     ? `<button type="button" class="btn primary" id="follow-btn" data-id="${esc(profile.id)}" data-on="${profile.followed ? '1' : '0'}">${profile.followed ? 'Отписаться' : 'Подписаться'}</button>`
-    : '';
-  $('profile-card').className = 'profile-card tiktok';
-  $('profile-card').innerHTML = `<div class="tiktok-head">${avatar}<h2>${esc(profile.nickname)}${badge}</h2></div>
-    <div class="tiktok-stats">
-      <div><strong>${esc(formatCount(profile.following || 0))}</strong><span>подписки</span></div>
-      <div><strong>${esc(formatCount(profile.followers || 0))}</strong><span>подписчики</span></div>
-      <div><strong>${esc(formatCount(profile.likeCount || 0))}</strong><span>лайки</span></div>
-    </div>
-    <p>${esc(profile.bio || 'Без описания')}</p>
-    ${follow}`;
+    : (mine ? '<button type="button" class="btn primary" id="profile-edit">Редактировать профиль</button>' : '');
+  const banner = profile.banner || '#ff5a36';
+  $('profile-card').className = 'profile-card';
+  $('profile-card').innerHTML = `<div class="profile-hero" style="--banner:${esc(banner)}">
+      <div class="profile-banner"></div>
+      <div class="profile-top">
+        <div class="profile-avatar-wrap">${avatar}</div>
+        <div class="profile-id">
+          <h2>${esc(profile.displayName || profile.nickname)}${badge}</h2>
+          <p class="handle">@${esc(profile.nickname)}</p>
+          ${follow}
+        </div>
+      </div>
+      <p class="profile-bio">${esc(profile.bio || 'Пока без описания')}</p>
+      <div class="profile-stats">
+        <div><strong>${esc(formatCount(profile.videoCount || 0))}</strong><span>${esc(videosLabel(profile.videoCount || 0))}</span></div>
+        <div><strong>${esc(formatCount(profile.likeCount || 0))}</strong><span>лайки</span></div>
+        <div><strong>${esc(formatCount(profile.followers || 0))}</strong><span>подписчики</span></div>
+        <div><strong>${esc(formatCount(profile.following || 0))}</strong><span>подписки</span></div>
+      </div>
+    </div>`;
   $('profile-grid').innerHTML = videos.map((video) => {
     const thumb = video.hasThumbnail && video.thumbnailUrl
       ? `<img src="${esc(api(video.thumbnailUrl))}" alt="" />`
@@ -651,15 +704,22 @@ async function openProfile({ profileId, nickname }) {
 
 function fillMe() {
   const profile = state.ownProfile;
+  $('me-display').value = profile?.displayName || state.account?.displayName || '';
   $('me-nick').value = profile?.nickname || state.settings.nickname || '';
   $('me-bio').value = profile?.bio || '';
+  state.banner = profile?.banner || state.banner || '#ff5a36';
+  document.querySelectorAll('.swatch').forEach((button) => {
+    button.classList.toggle('on', button.dataset.banner === state.banner);
+  });
+  const preview = $('settings-banner');
+  if (preview) preview.style.setProperty('--banner', state.banner);
   const img = $('me-avatar');
   const letter = $('me-letter');
-  const nick = $('me-nick').value || '?';
+  const nick = $('me-display').value || $('me-nick').value || '?';
   letter.textContent = nick.slice(0, 1).toLocaleUpperCase('ru');
   if (profile?.avatarUrl && !state.mePreview) {
     img.hidden = false;
-    img.src = api(profile.avatarUrl);
+    img.src = mediaUrl(profile.avatarUrl);
     letter.hidden = true;
   } else if (state.mePreview) {
     img.hidden = false;
@@ -690,7 +750,7 @@ async function refreshOwnProfile() {
   } catch {
     state.ownProfile = null;
   }
-  if (state.screen === 'me') fillMe();
+  if (state.screen === 'settings') fillMe();
 }
 
 async function saveMe(event) {
@@ -699,7 +759,9 @@ async function saveMe(event) {
   error.hidden = true;
   const form = new FormData();
   form.append('nickname', $('me-nick').value.trim());
+  form.append('displayName', $('me-display').value.trim());
   form.append('bio', $('me-bio').value.trim());
+  form.append('banner', state.banner || '#ff5a36');
   if (state.meAvatarFile) form.append('avatar', state.meAvatarFile, state.meAvatarFile.name);
   try {
     const response = await fetch(api(`/api/profiles/${actorId()}`), { method: 'PUT', headers: authHeaders(), body: form });
@@ -707,7 +769,10 @@ async function saveMe(event) {
     if (!response.ok) throw new Error(data.error || 'Не удалось сохранить профиль');
     state.ownProfile = data.profile;
     state.settings.nickname = data.profile.nickname;
+    state.banner = data.profile.banner || state.banner;
     state.meAvatarFile = null;
+    if (state.mePreview) URL.revokeObjectURL(state.mePreview);
+    state.mePreview = '';
     await bridge.setSettings(state.settings);
     renderNick();
     fillMe();
@@ -851,8 +916,8 @@ function resetUploadForm() {
 
 function ensureAccount() {
   if (state.account) return true;
-  toast('Чтобы загрузить видео, войдите или зарегистрируйтесь');
-  showAuth('register');
+  toast('Чтобы загрузить видео, войдите через Google');
+  showAuth();
   return false;
 }
 
@@ -1028,9 +1093,18 @@ function fillSettingsForm() {
   $('settings-msg').hidden = true;
 }
 
-function openSettings() {
+function openSettings(tab) {
+  if (!state.account && tab === 'profile') {
+    toast('Чтобы изменить профиль, войдите через Google');
+    showAuth();
+    return;
+  }
   fillSettingsForm();
-  settingsDialog.showModal();
+  fillMe();
+  fillAccountPanel();
+  fillPlayerPrefs();
+  showSettingsTab(tab || (state.account ? 'profile' : 'player'));
+  showScreen('settings');
 }
 
 async function saveSettings(event) {
@@ -1053,7 +1127,6 @@ async function saveSettings(event) {
   message.className = 'form-msg';
   message.textContent = 'Сохранено';
   renderNick();
-  settingsDialog.close();
   await loadVideos();
 }
 
@@ -1082,7 +1155,11 @@ async function checkConnection() {
 
 async function toggleMuted() {
   state.settings.muted = !state.settings.muted;
-  await bridge.setSettings(state.settings);
+  state.settings.startMuted = state.settings.muted;
+  if (state.settings.muted) state.settings.volume = 0;
+  else if (!state.settings.volume) state.settings.volume = 1;
+  await persistPrefs();
+  fillPlayerPrefs();
   const slide = currentSlide();
   if (!slide) return;
   const main = slide.querySelector('.reel-video');
@@ -1100,6 +1177,11 @@ function onReelClick(event) {
   if (action) {
     event.stopPropagation();
     if (action.dataset.action === 'like') {
+      if (!state.account) {
+        toast('Чтобы поставить лайк, войдите через Google');
+        showAuth();
+        return;
+      }
       setLike(video, !video.liked).catch((error) => toast(error.message));
       if (!video.liked) burst(slide);
     } else if (action.dataset.action === 'profile') {
@@ -1113,7 +1195,7 @@ function onReelClick(event) {
     }
     return;
   }
-  if (event.target.classList.contains('reel-seek')) return;
+  if (event.target.classList.contains('reel-seek') || event.target.classList.contains('reel-volume')) return;
   const main = slide.querySelector('.reel-video');
   if (event.target !== main) return;
   const now = Date.now();
@@ -1121,6 +1203,11 @@ function onReelClick(event) {
     main._lastClick = 0;
     clearTimeout(main._clickTimer);
     burst(slide);
+    if (!state.account) {
+      toast('Чтобы поставить лайк, войдите через Google');
+      showAuth();
+      return;
+    }
     if (!video.liked) setLike(video, true).catch((error) => toast(error.message));
     return;
   }
@@ -1131,8 +1218,20 @@ function onReelClick(event) {
 }
 
 function onReelInput(event) {
+  const slide = event.target.closest('.reel');
+  if (!slide) return;
+  const main = slide.querySelector('.reel-video');
+  if (event.target.classList.contains('reel-volume')) {
+    const volume = Number(event.target.value) / 100;
+    state.settings.volume = volume;
+    state.settings.muted = volume === 0;
+    state.settings.startMuted = volume === 0;
+    main.volume = volume;
+    main.muted = volume === 0;
+    paintMute(slide);
+    return;
+  }
   if (!event.target.classList.contains('reel-seek')) return;
-  const main = event.target.closest('.reel').querySelector('.reel-video');
   scrubbing = true;
   if (main.duration) main.currentTime = (Number(event.target.value) / 1000) * main.duration;
 }
@@ -1162,14 +1261,20 @@ function wire() {
   $('nav-grid').addEventListener('click', () => showScreen('grid'));
   $('nav-upload').addEventListener('click', () => openUpload());
   $('nav-me').addEventListener('click', () => {
-    fillMe();
-    loadInbox();
-    showScreen('me');
+    if (!state.account) {
+      toast('Чтобы открыть профиль, войдите через Google');
+      showAuth();
+      return;
+    }
+    openProfile({ profileId: state.account.id, nickname: state.account.nickname });
   });
-  $('nav-settings').addEventListener('click', openSettings);
+  $('nav-settings').addEventListener('click', () => openSettings());
   $('nick-btn').addEventListener('click', () => {
-    fillMe();
-    showScreen('me');
+    if (!state.account) {
+      showAuth();
+      return;
+    }
+    openProfile({ profileId: state.account.id, nickname: state.account.nickname });
   });
   $('refresh').addEventListener('click', () => loadVideos());
   $('retry').addEventListener('click', () => loadVideos());
@@ -1218,6 +1323,7 @@ function wire() {
   scroller.addEventListener('input', onReelInput);
   scroller.addEventListener('change', (event) => {
     if (event.target.classList.contains('reel-seek')) scrubbing = false;
+    if (event.target.classList.contains('reel-volume')) persistPrefs();
   });
   scroller.addEventListener('scroll', () => {
     clearTimeout(scroller._timer);
@@ -1287,23 +1393,81 @@ function wire() {
     fillMe();
   });
   $('me-nick').addEventListener('input', () => {
-    $('me-letter').textContent = ($('me-nick').value || '?').slice(0, 1).toLocaleUpperCase('ru');
+    const source = $('me-display').value || $('me-nick').value || '?';
+    $('me-letter').textContent = source.slice(0, 1).toLocaleUpperCase('ru');
+  });
+  $('me-display').addEventListener('input', () => {
+    const source = $('me-display').value || $('me-nick').value || '?';
+    $('me-letter').textContent = source.slice(0, 1).toLocaleUpperCase('ru');
+  });
+  $('me-nick').addEventListener('blur', async () => {
+    const nick = $('me-nick').value.trim();
+    const error = $('me-error');
+    if (!nick || !state.account) return;
+    try {
+      const data = await fetchJson(api(`/api/profiles/lookup?nickname=${encodeURIComponent(nick)}`));
+      if (data.profile && data.profile.id !== state.account.id) {
+        error.hidden = false;
+        error.textContent = 'Этот ник уже занят';
+      }
+    } catch {
+      if (error.textContent === 'Этот ник уже занят') error.hidden = true;
+    }
   });
   wireDialog(uploadDialog);
-  wireDialog(settingsDialog);
   wireDialog($('comment-dialog'));
   wireDialog($('share-dialog'));
-  $('auth-form').addEventListener('submit', submitAuth);
-  $('auth-code-screen').addEventListener('submit', confirmRegistration);
-  $('tab-login').addEventListener('click', () => showAuth('login'));
-  $('tab-register').addEventListener('click', () => showAuth('register'));
+  $('auth-google').addEventListener('click', () => { startGoogleSignIn(); });
   $('auth-guest').addEventListener('click', () => { continueAsGuest(); });
-  $('auth-resend').addEventListener('click', () => { resendEmailCode(); });
-  $('auth-back').addEventListener('click', () => { backToAccountDetails(); });
-  $('auth-code').addEventListener('input', () => {
-    const digits = $('auth-code').value.replace(/\D/g, '').slice(0, 6);
-    if ($('auth-code').value !== digits) $('auth-code').value = digits;
+  document.querySelectorAll('[data-settings-tab]').forEach((button) => {
+    button.addEventListener('click', () => showSettingsTab(button.dataset.settingsTab));
   });
+  $('banner-swatches').addEventListener('click', (event) => {
+    const swatch = event.target.closest('[data-banner]');
+    if (!swatch) return;
+    state.banner = swatch.dataset.banner;
+    document.querySelectorAll('.swatch').forEach((item) => item.classList.toggle('on', item === swatch));
+    const preview = $('settings-banner');
+    if (preview) preview.style.setProperty('--banner', state.banner);
+  });
+  $('pref-autoplay').addEventListener('change', async () => {
+    state.settings.autoplay = $('pref-autoplay').checked;
+    await persistPrefs();
+    if (state.screen === 'reels') activateReel();
+  });
+  $('pref-muted').addEventListener('change', async () => {
+    state.settings.startMuted = $('pref-muted').checked;
+    state.settings.muted = state.settings.startMuted;
+    if (state.settings.muted) state.settings.volume = 0;
+    else if (!state.settings.volume) state.settings.volume = 1;
+    await persistPrefs();
+    const slide = currentSlide();
+    if (slide) {
+      const main = slide.querySelector('.reel-video');
+      main.muted = state.settings.muted;
+      main.volume = state.settings.volume;
+      paintMute(slide);
+    }
+  });
+  $('pref-loop').addEventListener('change', async () => {
+    state.settings.loop = $('pref-loop').checked;
+    await persistPrefs();
+    scroller.querySelectorAll('.reel-video, .reel-blur').forEach((video) => { video.loop = state.settings.loop; });
+  });
+  $('pref-volume').addEventListener('input', () => {
+    const volume = Number($('pref-volume').value) / 100;
+    state.settings.volume = volume;
+    state.settings.muted = volume === 0;
+    state.settings.startMuted = volume === 0;
+    $('pref-muted').checked = state.settings.startMuted;
+    const slide = currentSlide();
+    if (!slide) return;
+    const main = slide.querySelector('.reel-video');
+    main.volume = volume;
+    main.muted = volume === 0;
+    paintMute(slide);
+  });
+  $('pref-volume').addEventListener('change', () => { persistPrefs(); });
   $('premium-btn').addEventListener('click', () => { togglePremium(); });
   $('logout').addEventListener('click', () => { logout(); });
   $('comment-form').addEventListener('submit', sendComment);
@@ -1331,6 +1495,10 @@ function wire() {
     else toast('Этого ролика уже нет в ленте');
   });
   $('screen-profile').addEventListener('click', (event) => {
+    if (event.target.closest('#profile-edit')) {
+      openSettings('profile');
+      return;
+    }
     const button = event.target.closest('#follow-btn');
     if (!button) return;
     toggleFollow(button.dataset.id, button.dataset.on === '1');
@@ -1370,206 +1538,155 @@ function wire() {
   });
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const NICK_RE = /^[\p{L}\p{N}._ -]{2,40}$/u;
-let resendTimer = null;
-let resendLeft = 0;
+let authPoll = 0;
 
-function stopResendCooldown() {
-  if (resendTimer) clearInterval(resendTimer);
-  resendTimer = null;
-  resendLeft = 0;
-  const button = $('auth-resend');
-  if (!button) return;
-  button.disabled = false;
-  button.textContent = 'Отправить код ещё раз';
+function isDesktop() {
+  return Boolean(bridge.openExternal);
 }
 
-function startResendCooldown() {
-  stopResendCooldown();
-  resendLeft = 60;
-  const button = $('auth-resend');
-  button.disabled = true;
-  button.textContent = `Отправить код ещё раз (${resendLeft})`;
-  resendTimer = setInterval(() => {
-    resendLeft -= 1;
-    if (resendLeft <= 0) {
-      stopResendCooldown();
-      return;
-    }
-    button.disabled = true;
-    button.textContent = `Отправить код ещё раз (${resendLeft})`;
-  }, 1000);
+function randomState() {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function registrationProblem() {
-  const nickname = $('auth-nick').value.trim();
-  const email = $('auth-email').value.trim();
-  const password = $('auth-pass').value;
-  if (!NICK_RE.test(nickname) || !/[\p{L}\p{N}]/u.test(nickname)) {
-    return 'Ник: 2–40 букв, цифр, точек или пробелов';
-  }
-  if (!email || email.length > 254 || !EMAIL_RE.test(email)) return 'Укажите корректную почту';
-  if (password.length < 8 || password.length > 72) return 'Пароль должен быть от 8 до 72 символов';
-  if (/[\u0000-\u001F\u007F]/.test(password)) return 'Пароль содержит недопустимые символы';
-  return '';
-}
-
-function showCodeError(message) {
-  const error = $('auth-code-error');
-  error.hidden = !message;
-  error.textContent = message || '';
-}
-
-function openCodeScreen() {
-  const email = $('auth-email').value.trim();
-  $('auth-form').hidden = true;
-  $('auth-code-screen').hidden = false;
-  $('auth-code-sent').innerHTML = `Код отправлен на <strong>${esc(email)}</strong>`;
-  $('auth-code').value = '';
-  showCodeError('');
-  startResendCooldown();
-  $('auth-code').focus();
-}
-
-function backToAccountDetails() {
-  stopResendCooldown();
-  $('auth-code-screen').hidden = true;
-  $('auth-form').hidden = false;
-  $('auth-error').hidden = true;
-  showAuth('register');
-}
-
-function showAuth(mode) {
-  state.authMode = mode || 'login';
-  const register = state.authMode === 'register';
-  $('auth-gate').hidden = false;
-  $('shell').hidden = true;
-  $('auth-form').hidden = false;
-  $('auth-code-screen').hidden = true;
-  stopResendCooldown();
-  $('tab-login').classList.toggle('active', !register);
-  $('tab-register').classList.toggle('active', register);
-  $('auth-email-field').hidden = !register;
-  $('auth-submit').textContent = register ? 'Далее' : 'Войти';
-  $('auth-pass').setAttribute('autocomplete', register ? 'new-password' : 'current-password');
-  const privacy = `${serverUrl()}/privacy-policy`;
-  $('privacy-link').href = privacy;
-  $('privacy-link-code').href = privacy;
-  $('auth-error').hidden = true;
-}
-
-function hideAuth() {
-  stopResendCooldown();
-  $('auth-gate').hidden = true;
-  $('auth-code-screen').hidden = true;
-  $('shell').hidden = false;
-}
-
-async function requestRegisterCode() {
-  return postJson('/api/auth/email-code', {
-    email: $('auth-email').value.trim(),
-    nickname: $('auth-nick').value.trim(),
-    password: $('auth-pass').value,
-    purpose: 'register',
+function showSettingsTab(name) {
+  const tab = name || 'profile';
+  document.querySelectorAll('[data-settings-tab]').forEach((button) => {
+    button.classList.toggle('active', button.dataset.settingsTab === tab);
+  });
+  document.querySelectorAll('[data-settings-panel]').forEach((panel) => {
+    panel.hidden = panel.dataset.settingsPanel !== tab;
   });
 }
 
-async function goToCodeStep() {
-  const error = $('auth-error');
-  error.hidden = true;
-  const problem = registrationProblem();
-  if (problem) {
-    error.hidden = false;
-    error.textContent = problem;
+function fillAccountPanel() {
+  const email = $('google-email');
+  const status = $('google-status');
+  if (!state.account) {
+    email.textContent = 'Не подключён';
+    status.textContent = 'Войдите через Google, чтобы загружать ролики, ставить лайки и менять профиль.';
+    $('logout').hidden = true;
+    $('premium-btn').hidden = true;
     return;
   }
-  const button = $('auth-submit');
-  button.disabled = true;
-  try {
-    await requestRegisterCode();
-    openCodeScreen();
-  } catch (err) {
-    error.hidden = false;
-    error.textContent = err.message || 'Не удалось отправить код';
-  } finally {
-    button.disabled = false;
-  }
+  email.textContent = state.account.email || 'Почта не передана Google';
+  status.textContent = 'Google подключён';
+  $('logout').hidden = false;
+  $('premium-btn').hidden = false;
 }
 
-async function resendEmailCode() {
-  if ($('auth-resend').disabled) return;
-  showCodeError('');
-  $('auth-resend').disabled = true;
-  try {
-    await requestRegisterCode();
-    $('auth-code-sent').innerHTML = `Код отправлен на <strong>${esc($('auth-email').value.trim())}</strong>`;
-    startResendCooldown();
-  } catch (err) {
-    $('auth-resend').disabled = false;
-    showCodeError(err.message || 'Не удалось отправить код');
-  }
+function fillPlayerPrefs() {
+  $('pref-autoplay').checked = state.settings.autoplay !== false;
+  $('pref-muted').checked = Boolean(state.settings.startMuted || state.settings.muted);
+  $('pref-loop').checked = state.settings.loop !== false;
+  $('pref-volume').value = String(Math.round((state.settings.volume ?? 1) * 100));
 }
 
-async function confirmRegistration(event) {
-  event.preventDefault();
-  showCodeError('');
-  const code = $('auth-code').value.replace(/\D/g, '');
-  if (!/^\d{6}$/.test(code)) {
-    showCodeError('Введите 6 цифр кода');
-    return;
-  }
-  const button = $('auth-confirm');
-  button.disabled = true;
+function applyAccountPrefs(account) {
+  const prefs = account?.preferences;
+  if (!prefs) return;
+  state.settings.autoplay = prefs.autoplay !== false;
+  state.settings.startMuted = Boolean(prefs.startMuted);
+  state.settings.muted = Boolean(prefs.startMuted);
+  state.settings.loop = prefs.loop !== false;
+  if (Number.isFinite(prefs.volume)) state.settings.volume = prefs.volume;
+  if (state.settings.muted) state.settings.volume = 0;
+}
+
+async function persistPrefs() {
+  await bridge.setSettings(state.settings);
+  fillPlayerPrefs();
+  if (!state.account) return;
   try {
-    const data = await postJson('/api/auth/register', {
-      nickname: $('auth-nick').value.trim(),
-      password: $('auth-pass').value,
-      email: $('auth-email').value.trim(),
-      code,
+    const data = await postJson('/api/me/preferences', {
+      autoplay: state.settings.autoplay !== false,
+      startMuted: Boolean(state.settings.startMuted),
+      loop: state.settings.loop !== false,
+      volume: state.settings.volume ?? 1,
     });
     state.account = data.account;
-    state.settings.authToken = data.token;
-    state.settings.nickname = data.account.nickname;
-    state.settings.guest = false;
-    await bridge.setSettings(state.settings);
-    $('auth-pass').value = '';
-    $('auth-code').value = '';
-    await enterApp();
   } catch (err) {
-    showCodeError(err.message || 'Не удалось создать аккаунт');
-  } finally {
-    button.disabled = false;
+    toast(err.message || 'Не удалось сохранить настройки плеера');
   }
 }
 
-async function submitAuth(event) {
-  event.preventDefault();
-  if (state.authMode === 'register') {
-    await goToCodeStep();
-    return;
-  }
+function showAuth() {
+  authPoll += 1;
+  $('auth-gate').hidden = false;
+  $('shell').hidden = true;
+  $('auth-error').hidden = true;
+  const wait = $('auth-wait');
+  if (wait) wait.hidden = true;
+  const link = $('privacy-link');
+  if (link) link.href = `${serverUrl()}/privacy-policy`;
+  const button = $('auth-google');
+  if (button) button.disabled = false;
+}
+
+function hideAuth() {
+  authPoll += 1;
+  $('auth-gate').hidden = true;
+  $('shell').hidden = false;
+}
+
+async function finishGoogle(data) {
+  state.account = data.account;
+  state.settings.authToken = data.token;
+  state.settings.nickname = data.account.nickname;
+  state.settings.guest = false;
+  applyAccountPrefs(data.account);
+  await bridge.setSettings(state.settings);
+  await enterApp();
+}
+
+async function startGoogleSignIn() {
   const error = $('auth-error');
+  const wait = $('auth-wait');
+  const button = $('auth-google');
   error.hidden = true;
-  const nickname = $('auth-nick').value.trim();
-  const password = $('auth-pass').value;
-  if (!nickname || !password) {
-    error.hidden = false;
-    error.textContent = 'Укажите ник и пароль';
-    return;
-  }
+  button.disabled = true;
+  const stateNonce = randomState();
+  const mode = isDesktop() ? 'desktop' : 'web';
+  const startUrl = api(`/api/auth/google/start?mode=${mode}&state=${encodeURIComponent(stateNonce)}`);
   try {
-    const data = await postJson('/api/auth/login', { nickname, password });
-    state.account = data.account;
-    state.settings.authToken = data.token;
-    state.settings.nickname = data.account.nickname;
-    state.settings.guest = false;
-    await bridge.setSettings(state.settings);
-    $('auth-pass').value = '';
-    await enterApp();
+    const probe = await fetch(startUrl, {
+      headers: { Accept: 'application/json' },
+      redirect: 'manual',
+    });
+    const redirected = probe.type === 'opaqueredirect' || probe.status === 302 || probe.status === 301 || probe.status === 0;
+    if (!redirected) {
+      const data = await probe.json().catch(() => ({}));
+      throw new Error(data.error || 'Не удалось начать вход через Google');
+    }
+    if (!isDesktop()) {
+      window.location.assign(startUrl);
+      return;
+    }
+    const opened = await bridge.openExternal(startUrl);
+    if (!opened) throw new Error('Не удалось открыть браузер');
+    wait.hidden = false;
+    wait.textContent = 'Ожидаем подтверждение в браузере…';
+    const generation = ++authPoll;
+    const started = Date.now();
+    while (generation === authPoll && Date.now() - started < 180000) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (generation !== authPoll) return;
+      const response = await fetch(api(`/api/auth/google/poll?state=${encodeURIComponent(stateNonce)}`), { cache: 'no-store' });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 404) continue;
+      if (!response.ok) throw new Error(data.error || 'Не удалось проверить вход');
+      if (data.status === 'ready' && data.token) {
+        await finishGoogle(data);
+        return;
+      }
+    }
+    if (generation === authPoll) throw new Error('Время входа истекло. Нажмите «Войти через Google» ещё раз.');
   } catch (err) {
     error.hidden = false;
-    error.textContent = err.message || 'Не удалось войти';
+    error.textContent = err.message || 'Не удалось войти через Google';
+    if (wait) wait.hidden = true;
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -1601,12 +1718,12 @@ async function logout() {
   state.settings.authToken = '';
   state.settings.guest = false;
   await bridge.setSettings(state.settings);
-  showAuth('login');
+  showAuth();
 }
 
 async function togglePremium() {
   if (!state.account) {
-    showAuth('login');
+    showAuth();
     return;
   }
   try {
@@ -1748,7 +1865,7 @@ async function sendComment(event) {
   error.hidden = true;
   if (!state.account || !state.commentVideo) {
     error.hidden = false;
-    error.textContent = 'Войдите, чтобы комментировать.';
+    error.textContent = 'Чтобы комментировать, войдите через Google.';
     return;
   }
   const file = $('comment-gif').files && $('comment-gif').files[0];
@@ -1790,7 +1907,15 @@ async function toggleFollow(id, on) {
 
 async function init() {
   state.settings = await bridge.getSettings();
-  $('version').textContent = `Версия ${state.settings.version}`;
+  const hash = new URLSearchParams(String(location.hash || '').replace(/^#/, ''));
+  const hashToken = hash.get('token') || '';
+  if (/^[a-f0-9]{64}$/i.test(hashToken)) {
+    state.settings.authToken = hashToken;
+    state.settings.guest = false;
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
+    await bridge.setSettings(state.settings);
+  }
+  $('version').textContent = `МяуТап ${state.settings.version}`;
   renderNick();
   wire();
   if (state.settings.authToken) {
@@ -1798,7 +1923,12 @@ async function init() {
       const me = await fetchJson(api('/api/me'));
       state.account = me.account;
       state.settings.nickname = me.account.nickname;
-      if (me.profile) state.ownProfile = me.profile;
+      applyAccountPrefs(me.account);
+      if (me.profile) {
+        state.ownProfile = me.profile;
+        state.banner = me.profile.banner || state.banner;
+      }
+      await bridge.setSettings(state.settings);
     } catch {
       state.settings.authToken = '';
       state.account = null;
@@ -1806,7 +1936,7 @@ async function init() {
     }
   }
   if (!state.account && !state.settings.guest) {
-    showAuth('login');
+    showAuth();
     return;
   }
   await enterApp();

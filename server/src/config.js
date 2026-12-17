@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { mailSettings as mailFromEnv } from './mail.js';
 import { fileURLToPath } from 'node:url';
+import { googleSettings } from './google.js';
 
 const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -40,7 +40,7 @@ export function loadConfig(env = process.env) {
     rateLimitUploads: num(env, 'RATE_LIMIT_UPLOADS', 30),
     rateLimitGlobal: num(env, 'RATE_LIMIT_GLOBAL', 300),
     rateLimitWindowMs: num(env, 'RATE_LIMIT_WINDOW_MS', 60 * 60 * 1000),
-    mail: mailFromEnv(env),
+    google: googleSettings(env),
     s3: {
       endpoint: String(env.S3_ENDPOINT || '').trim(),
       region: String(env.S3_REGION || 'auto').trim() || 'auto',

@@ -5,9 +5,21 @@ import Busboy from 'busboy';
 import { loadConfig, resolveStorage, storageProblems } from './config.js';
 import { createStorage } from './storage/index.js';
 import { createMeta, nickKey } from './meta.js';
-import { createSocial, normalizeEmail, validateNick, validatePassword } from './social.js';
-import { createMailer } from './mail.js';
+import { createSocial, validateNick } from './social.js';
 import { privacyPolicyHtml } from './privacy.js';
+import {
+  STATE_RE,
+  TICKET_TTL_MS,
+  DESKTOP_SUCCESS,
+  authPageHtml,
+  authorizeUrl,
+  callbackUrl,
+  exchangeGoogleCode,
+  googleConfigured,
+  missingGoogleMessage,
+  resolveBaseUrl,
+  safeHttpsUrl,
+} from './google.js';
 import { createRateLimiter } from './ratelimit.js';
 import {
   cleanText,
@@ -33,13 +45,19 @@ function idList(value) {
   return Array.isArray(value) ? value : [];
 }
 
+function profileAvatarUrl(profile) {
+  if (!profile) return null;
+  if (profile.avatarExt) {
+    return `/api/profiles/${profile.id}/avatar?v=${encodeURIComponent(profile.updatedAt || '')}`;
+  }
+  return safeHttpsUrl(profile.pictureUrl) || null;
+}
+
 function toPublic(video, deviceId, profile) {
   const likedBy = idList(video.likedBy);
   const viewedBy = idList(video.viewedBy);
   const nickname = profile?.nickname || video.nickname;
-  const avatarUrl = profile?.avatarExt
-    ? `/api/profiles/${profile.id}/avatar?v=${encodeURIComponent(profile.updatedAt || '')}`
-    : null;
+  const avatarUrl = profileAvatarUrl(profile);
   return {
     id: video.id,
     title: video.title,
@@ -65,11 +83,11 @@ function profileStats(profile, videos) {
   return {
     id: profile.id,
     nickname: profile.nickname,
+    displayName: profile.displayName || profile.nickname,
     bio: profile.bio || '',
-    hasAvatar: Boolean(profile.avatarExt),
-    avatarUrl: profile.avatarExt
-      ? `/api/profiles/${profile.id}/avatar?v=${encodeURIComponent(profile.updatedAt || '')}`
-      : null,
+    hasAvatar: Boolean(profile.avatarExt || safeHttpsUrl(profile.pictureUrl)),
+    avatarUrl: profileAvatarUrl(profile),
+    banner: profile.banner || '#ff5a36',
     videoCount: mine.length,
     likeCount,
     createdAt: profile.createdAt,
@@ -105,7 +123,9 @@ export async function createApp(options = {}) {
   const storage = problems.length ? null : await createStorage(config);
   const meta = storage ? createMeta(storage) : null;
   const social = storage && meta ? createSocial(storage, meta) : null;
-  const mailer = options.mailer || createMailer(config.mail || {});
+  const google = config.google || { clientId: '', clientSecret: '', publicBaseUrl: '' };
+  const googleHttp = options.googleFetch || fetch;
+  const tickets = new Map();
   const limiter = createRateLimiter({
     perIp: config.rateLimitUploads,
     globalLimit: config.rateLimitGlobal,
@@ -165,19 +185,16 @@ export async function createApp(options = {}) {
       configured: problems.length === 0,
       maxUploadMb: config.maxUploadMb,
       uploadKeyRequired: Boolean(config.uploadKey),
+      auth: 'google',
+      googleAuth: googleConfigured(google),
     });
   });
 
   const jsonBody = express.json({ limit: '32kb' });
-  const loginLimiter = createRateLimiter({
-    perIp: 8,
-    globalLimit: 80,
+  const authLimiter = createRateLimiter({
+    perIp: 20,
+    globalLimit: 200,
     windowMs: 15 * 60 * 1000,
-  });
-  const registerLimiter = createRateLimiter({
-    perIp: 10,
-    globalLimit: 40,
-    windowMs: 60 * 60 * 1000,
   });
   const GIF_MAX = 2 * 1024 * 1024;
 
@@ -202,15 +219,10 @@ export async function createApp(options = {}) {
 
   function socialError(err, res, next) {
     if (err.code === 'NICK_TAKEN') return res.status(409).json({ error: 'Этот ник уже занят' });
-    if (err.code === 'AUTH') return res.status(401).json({ error: 'Неверный ник или пароль' });
+    if (err.code === 'AUTH') return res.status(401).json({ error: err.message || 'Войдите в МяуТап' });
     if (err.code === 'BAD_INPUT') return res.status(400).json({ error: err.message });
     if (err.code === 'LIMIT') return res.status(429).json({ error: err.message });
-    if (err.code === 'CODE_INVALID' || err.code === 'CODE_EXPIRED') {
-      return res.status(400).json({ error: err.message });
-    }
-    if (err.code === 'EMAIL_TAKEN') return res.status(409).json({ error: err.message });
-    if (err.code === 'MAIL_UNCONFIGURED') return res.status(503).json({ error: err.message });
-    if (err.code === 'MAIL_FAILED') return res.status(502).json({ error: err.message });
+    if (err.code === 'GOOGLE_FAILED') return res.status(502).json({ error: err.message });
     return next(err);
   }
 
@@ -591,6 +603,10 @@ export async function createApp(options = {}) {
     if (!ID_RE.test(req.params.id)) {
       return res.status(400).json({ error: 'Некорректный идентификатор' });
     }
+    if (kind === 'like') {
+      const account = await requireAccount(req, res);
+      if (!account) return undefined;
+    }
     const deviceId = requireDevice(req, res);
     if (!deviceId) return undefined;
     const video = await meta.setReaction(req.params.id, deviceId, kind, enabled);
@@ -607,11 +623,23 @@ export async function createApp(options = {}) {
   app.post('/api/videos/:id/unlike', jsonBody, wrap((req, res) => react(req, res, 'like', false)));
   app.post('/api/videos/:id/view', jsonBody, wrap((req, res) => react(req, res, 'view', true)));
 
+  function cleanBanner(value) {
+    if (value == null || value === '') return '';
+    const banner = String(value).trim().toLowerCase();
+    if (!/^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(banner)) return null;
+    return banner;
+  }
+
   function cleanProfileBody(body) {
-    const nickname = cleanText(body?.nickname, 40);
+    const nick = validateNick(body?.nickname);
+    if (nick.error) return { error: nick.error };
     const bio = cleanText(body?.bio || '', 280);
-    if (!nickname) return { error: 'Укажите ник' };
-    return { nickname, bio };
+    const hasDisplay = Boolean(body && Object.prototype.hasOwnProperty.call(body, 'displayName'));
+    const displayName = hasDisplay ? cleanText(body.displayName || '', 60) : undefined;
+    const hasBanner = Boolean(body && Object.prototype.hasOwnProperty.call(body, 'banner') && body.banner != null && String(body.banner) !== '');
+    const banner = hasBanner ? cleanBanner(body.banner) : '';
+    if (hasBanner && !banner) return { error: 'Выберите цвет обложки' };
+    return { nickname: nick.nickname, bio, displayName, banner };
   }
 
   async function presentProfile(profile, viewerId) {
@@ -689,7 +717,7 @@ export async function createApp(options = {}) {
     res.json({ profile: await presentProfile(profile, await viewerId(req)) });
   }));
 
-  async function saveProfile(id, { nickname, bio, avatar }) {
+  async function saveProfile(id, { nickname, bio, displayName, banner, avatar }) {
     const existing = await meta.getProfile(id);
     let avatarExt = existing ? existing.avatarExt : null;
     if (avatar) {
@@ -700,7 +728,10 @@ export async function createApp(options = {}) {
       id,
       nickname,
       bio,
+      displayName: displayName != null ? displayName : (existing?.displayName || ''),
+      banner: banner || existing?.banner || '#ff5a36',
       avatarExt,
+      pictureUrl: existing?.pictureUrl || '',
     });
   }
 
@@ -751,7 +782,7 @@ export async function createApp(options = {}) {
     const fields = {};
     const avatar = { buffer: null, info: null, error: null, chunks: [], size: 0 };
     parser.on('field', (name, value) => {
-      if (name === 'nickname' || name === 'bio') fields[name] = value;
+      if (name === 'nickname' || name === 'bio' || name === 'displayName' || name === 'banner') fields[name] = value;
     });
     parser.on('file', (name, stream) => {
       if (name !== 'avatar') {
@@ -814,99 +845,157 @@ export async function createApp(options = {}) {
     return req.pipe(parser);
   });
 
-  app.post('/api/auth/email-code', jsonBody, wrap(async (req, res, next) => {
+  function wantsJson(req) {
+    if (String(req.query.format || '') === 'json') return true;
+    const accept = String(req.get('accept') || '');
+    return accept.includes('application/json') && !accept.includes('text/html');
+  }
+
+  function sendAuthError(req, res, status, message) {
+    if (wantsJson(req)) return res.status(status).json({ error: message });
+    return res.status(status).type('html').send(authPageHtml({ title: 'Вход не выполнен', message }));
+  }
+
+  function sweepTickets() {
+    const now = Date.now();
+    for (const [key, ticket] of tickets) {
+      if (ticket.expiresAt <= now) tickets.delete(key);
+    }
+  }
+
+  function readTicket(state) {
+    sweepTickets();
+    if (!STATE_RE.test(state || '')) return null;
+    return tickets.get(state) || null;
+  }
+
+  app.get('/api/auth/google/start', wrap(async (req, res) => {
     if (!social) return unavailable(res);
-    const email = normalizeEmail(req.body?.email);
-    const purpose = req.body?.purpose === 'login' ? 'login' : req.body?.purpose === 'register' ? 'register' : '';
-    if (!email) return res.status(400).json({ error: 'Укажите корректную почту' });
-    if (!purpose) return res.status(400).json({ error: 'Укажите, для регистрации это или для входа' });
-    let nickname = '';
-    if (purpose === 'register' && req.body && Object.prototype.hasOwnProperty.call(req.body, 'nickname')) {
-      const nick = validateNick(req.body.nickname);
-      if (nick.error) return res.status(400).json({ error: nick.error });
-      nickname = nick.nickname;
+    if (!googleConfigured(google)) return sendAuthError(req, res, 503, missingGoogleMessage());
+    const state = String(req.query.state || '');
+    if (!STATE_RE.test(state)) {
+      return sendAuthError(req, res, 400, 'Некорректный запрос входа. Откройте «Войти через Google» ещё раз.');
     }
-    if (purpose === 'register' && req.body && Object.prototype.hasOwnProperty.call(req.body, 'password')) {
-      const passwordError = validatePassword(req.body.password);
-      if (passwordError) return res.status(400).json({ error: passwordError });
+    if (!authLimiter.allow(req.ip || 'unknown')) {
+      return sendAuthError(req, res, 429, 'Слишком много попыток входа. Подождите и попробуйте снова.');
     }
-    if (!registerLimiter.allow(`${req.ip || 'unknown'}:${email}`)) {
-      return res.status(429).json({ error: 'Слишком много писем. Подождите и попробуйте снова.' });
+    const mode = req.query.mode === 'desktop' ? 'desktop' : 'web';
+    const baseUrl = resolveBaseUrl(req, google);
+    const redirectUri = callbackUrl(baseUrl);
+    tickets.set(state, {
+      state,
+      mode,
+      baseUrl,
+      redirectUri,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + TICKET_TTL_MS,
+      token: '',
+      account: null,
+    });
+    return res.redirect(302, authorizeUrl({
+      clientId: google.clientId,
+      redirectUri,
+      state,
+    }));
+  }));
+
+  app.get('/api/auth/google/callback', wrap(async (req, res, next) => {
+    if (!social) return unavailable(res);
+    if (!googleConfigured(google)) return sendAuthError(req, res, 503, missingGoogleMessage());
+    const state = String(req.query.state || '');
+    const ticket = readTicket(state);
+    if (!ticket) {
+      return sendAuthError(req, res, 400, 'Сессия входа не найдена или истекла. Нажмите «Войти через Google» ещё раз.');
     }
+    if (req.query.error) {
+      tickets.delete(state);
+      return sendAuthError(req, res, 400, 'Вход через Google отменён.');
+    }
+    const code = String(req.query.code || '');
+    if (!code) return sendAuthError(req, res, 400, 'Google не прислал код входа.');
     try {
-      if (purpose === 'register' && await social.emailTaken(email)) {
-        return res.status(409).json({ error: 'Эта почта уже зарегистрирована' });
-      }
-      if (purpose === 'register' && nickname && await social.nickTaken(nickname)) {
-        return res.status(409).json({ error: 'Этот ник уже занят' });
-      }
-      if (purpose === 'login' && !(await social.accountByEmail(email))) {
-        return res.json({ ok: true, expiresIn: Math.round((config.mail?.codeTtlMs || 600000) / 1000) });
-      }
-      const issued = await social.issueEmailCode({
-        email,
-        purpose,
-        ttlMs: config.mail?.codeTtlMs ?? 10 * 60 * 1000,
+      const identity = await exchangeGoogleCode({
+        code,
+        redirectUri: ticket.redirectUri,
+        google,
+        fetchImpl: googleHttp,
       });
-      await mailer.sendCode({ to: email, code: issued.code, purpose });
-      return res.json({
-        ok: true,
-        expiresIn: Math.max(0, Math.round((Date.parse(issued.expiresAt) - Date.now()) / 1000)),
-      });
+      const result = await social.loginWithGoogle(identity);
+      ticket.token = result.token;
+      ticket.account = result.account;
+      ticket.expiresAt = Date.now() + TICKET_TTL_MS;
+      if (ticket.mode === 'desktop') {
+        return res.status(200).type('html').send(authPageHtml({
+          title: 'Готово',
+          message: DESKTOP_SUCCESS,
+          ok: true,
+        }));
+      }
+      const hash = new URLSearchParams({ token: result.token, state });
+      return res.redirect(302, `${ticket.baseUrl}/auth/complete#${hash.toString()}`);
     } catch (err) {
+      if (!wantsJson(req) && (err.code === 'GOOGLE_FAILED' || err.code === 'BAD_INPUT' || err.code === 'NICK_TAKEN' || err.code === 'AUTH')) {
+        const status = err.code === 'NICK_TAKEN' ? 409 : err.code === 'GOOGLE_FAILED' ? 502 : 400;
+        return sendAuthError(req, res, status, err.message);
+      }
       return socialError(err, res, next);
     }
   }));
 
-  app.post('/api/auth/register', jsonBody, wrap(async (req, res, next) => {
+  app.get('/api/auth/google/poll', wrap(async (req, res) => {
     if (!social) return unavailable(res);
-    if (!registerLimiter.allow(req.ip || 'unknown')) {
-      return res.status(429).json({ error: 'Слишком много регистраций. Подождите и попробуйте снова.' });
+    if (!googleConfigured(google)) return res.status(503).json({ error: missingGoogleMessage() });
+    const state = String(req.query.state || '');
+    const ticket = readTicket(state);
+    if (!ticket) {
+      return res.status(404).json({ error: 'Сессия входа уже использована или истекла. Войдите через Google ещё раз.' });
     }
-    const email = normalizeEmail(req.body?.email);
-    if (!email) return res.status(400).json({ error: 'Укажите корректную почту' });
-    try {
-      await social.verifyEmailCode({ email, purpose: 'register', code: req.body?.code });
-      const result = await social.register({
-        nickname: req.body?.nickname,
-        password: req.body?.password,
-        email,
-      });
-      return res.status(201).json(result);
-    } catch (err) {
-      return socialError(err, res, next);
-    }
+    if (!ticket.token) return res.json({ ok: true, status: 'pending' });
+    const payload = { ok: true, status: 'ready', token: ticket.token, account: ticket.account };
+    tickets.delete(state);
+    return res.json(payload);
   }));
 
-  app.post('/api/auth/login', jsonBody, wrap(async (req, res, next) => {
-    if (!social) return unavailable(res);
-    const email = normalizeEmail(req.body?.email);
-    if (email && req.body?.code) {
-      try {
-        await social.verifyEmailCode({ email, purpose: 'login', code: req.body.code });
-        const result = await social.loginWithCode({ email });
-        return res.json(result);
-      } catch (err) {
-        if (err.code === 'AUTH' || err.code === 'CODE_INVALID' || err.code === 'CODE_EXPIRED') {
-          if (!loginLimiter.allow(req.ip || 'unknown')) {
-            return res.status(429).json({ error: 'Слишком много попыток входа. Подождите и попробуйте снова.' });
-          }
-        }
-        return socialError(err, res, next);
-      }
-    }
-    try {
-      const result = await social.login({ nickname: req.body?.nickname, password: req.body?.password });
-      return res.json(result);
-    } catch (err) {
-      if (err.code === 'AUTH') {
-        if (!loginLimiter.allow(req.ip || 'unknown')) {
-          return res.status(429).json({ error: 'Слишком много попыток входа. Подождите и попробуйте снова.' });
-        }
-      }
-      return socialError(err, res, next);
-    }
-  }));
+  app.get('/auth/complete', (req, res) => {
+    res.status(200).type('html').send(`<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Вход выполнен — МяуТап</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #090a0d; color: #f6f3ee;
+      font: 16px/1.5 "Segoe UI", sans-serif; }
+    main { width: min(440px, calc(100% - 32px)); padding: 36px 28px; border-radius: 28px; text-align: center;
+      background: rgba(18, 19, 24, 0.9); border: 1px solid rgba(255,255,255,0.08); }
+    h1 { margin: 0 0 10px; font-size: 28px; letter-spacing: -0.04em; }
+    p { margin: 0; color: #d9d3cb; }
+  </style>
+</head>
+<body>
+  <main>
+    <p style="letter-spacing:.16em;text-transform:uppercase;font-size:12px;color:#b9b3aa;">МяуТап</p>
+    <h1>Вход выполнен</h1>
+    <p id="lead">Вход в МяуТап выполнен. Можно вернуться в приложение.</p>
+  </main>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.hash.slice(1));
+      var token = params.get('token') || '';
+      if (!/^[a-f0-9]{64}$/i.test(token)) return;
+      var key = 'videolenta-settings';
+      var cur = {};
+      try { cur = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch (e) { cur = {}; }
+      cur.authToken = token;
+      cur.guest = false;
+      localStorage.setItem(key, JSON.stringify(cur));
+      history.replaceState(null, '', location.pathname + location.search);
+    }());
+  </script>
+</body>
+</html>`);
+  });
 
   app.post('/api/auth/logout', wrap(async (req, res) => {
     if (!social) return unavailable(res);
@@ -922,6 +1011,17 @@ export async function createApp(options = {}) {
       account,
       profile: profile ? await presentProfile(profile, account.id) : null,
     });
+  }));
+
+  app.put('/api/me/preferences', jsonBody, wrap(async (req, res, next) => {
+    const account = await requireAccount(req, res);
+    if (!account) return undefined;
+    try {
+      const nextAccount = await social.setPreferences(account.id, req.body || {});
+      return res.json({ account: nextAccount });
+    } catch (err) {
+      return socialError(err, res, next);
+    }
   }));
 
   app.post('/api/me/plan', jsonBody, wrap(async (req, res) => {
