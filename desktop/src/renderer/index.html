@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark" />
   <meta
     http-equiv="Content-Security-Policy"
-    content="default-src 'self'; img-src 'self' data: blob: http: https:; media-src blob: http: https:; style-src 'self'; script-src 'self'; connect-src http: https:;"
+    content="default-src 'self'; img-src 'self' data: blob: http: https:; media-src blob: http: https:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src http: https:;"
   />
   <title>МяуТап</title>
   <link rel="icon" href="icon.png" />
@@ -14,45 +14,28 @@
 </head>
 <body>
   <div id="auth-gate" class="auth-gate" hidden>
-    <form id="auth-form" class="glass auth-card" novalidate>
+    <section class="auth-card">
+      <div class="auth-glow" aria-hidden="true"></div>
       <img class="auth-logo" src="paw.png" alt="" />
+      <p class="eyebrow">Короткие видео</p>
       <h1>МяуТап</h1>
-      <div class="auth-tabs" role="tablist">
-        <button id="tab-login" class="mode-btn active" type="button">Вход</button>
-        <button id="tab-register" class="mode-btn" type="button">Регистрация</button>
-      </div>
-      <label class="field">
-        <span>Ник</span>
-        <input id="auth-nick" type="text" maxlength="40" autocomplete="username" placeholder="Например, Маша" />
-      </label>
-      <label class="field" id="auth-email-field" hidden>
-        <span>Почта</span>
-        <input id="auth-email" type="email" maxlength="254" autocomplete="email" placeholder="name@example.com" />
-      </label>
-      <label class="field">
-        <span>Пароль</span>
-        <input id="auth-pass" type="password" maxlength="72" autocomplete="current-password" placeholder="Не короче 8 символов" />
-      </label>
+      <p class="auth-lead">Одна лента для всех. Регистрация и вход происходят через Google.</p>
       <p id="auth-error" class="form-error" hidden></p>
-      <button id="auth-submit" class="btn primary" type="submit">Войти</button>
+      <p id="auth-wait" class="auth-wait" hidden>Ожидаем подтверждение в браузере…</p>
+      <button id="auth-google" class="btn google" type="button">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.7-.4-3.5z"/>
+          <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 12 24 12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 16.3 4 9.6 8.3 6.3 14.7z"/>
+          <path fill="#4CAF50" d="M24 44c5.2 0 10-2 13.6-5.2l-6.3-5.3C29.2 35.1 26.7 36 24 36c-5.3 0-9.7-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/>
+          <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.3 4.2-4.1 5.5l6.3 5.3C40.2 35.7 44 30.4 44 24c0-1.3-.1-2.7-.4-3.5z"/>
+        </svg>
+        Войти через Google
+      </button>
       <button id="auth-guest" class="btn ghost" type="button">Смотреть ленту без аккаунта</button>
       <a id="privacy-link" href="/privacy-policy" target="_blank" rel="noreferrer">Политика конфиденциальности</a>
-    </form>
-    <form id="auth-code-screen" class="glass auth-card" hidden novalidate>
-      <img class="auth-logo" src="paw.png" alt="" />
-      <h1>МяуТап</h1>
-      <p id="auth-code-sent" class="auth-sent">Код отправлен на почту</p>
-      <label class="field">
-        <span>Код из письма</span>
-        <input id="auth-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 цифр" aria-label="Код из 6 цифр" />
-      </label>
-      <p id="auth-code-error" class="form-error" hidden></p>
-      <button id="auth-confirm" class="btn primary" type="submit">Подтвердить и создать аккаунт</button>
-      <button id="auth-resend" class="btn ghost" type="button">Отправить код ещё раз</button>
-      <button id="auth-back" class="btn ghost" type="button">Назад</button>
-      <a id="privacy-link-code" href="/privacy-policy" target="_blank" rel="noreferrer">Политика конфиденциальности</a>
-    </form>
+    </section>
   </div>
+
   <div id="shell" class="app">
     <aside class="rail">
       <div class="brand">
@@ -60,35 +43,36 @@
         <span>МяуТап</span>
       </div>
       <nav class="rail-nav" aria-label="Разделы">
-        <button id="nav-reels" class="rail-btn active" type="button" aria-label="Лента">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7.2" y="3.2" width="9.6" height="17.6" rx="2.2"/><path class="fill" d="M10.1 9.1 14.6 12 10.1 14.9z"/></svg>
+        <button id="nav-reels" class="rail-btn active" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7.2" y="3.2" width="9.6" height="17.6" rx="2.4"/><path d="M10.2 9.2 14.8 12 10.2 14.8z"/></svg>
           <span>Лента</span>
         </button>
-        <button id="nav-grid" class="rail-btn" type="button" aria-label="Обзор">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.4" y="3.4" width="7.2" height="7.2" rx="1.6"/><rect x="13.4" y="3.4" width="7.2" height="7.2" rx="1.6"/><rect x="3.4" y="13.4" width="7.2" height="7.2" rx="1.6"/><rect x="13.4" y="13.4" width="7.2" height="7.2" rx="1.6"/></svg>
+        <button id="nav-grid" class="rail-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.4" y="3.4" width="7.2" height="7.2" rx="1.8"/><rect x="13.4" y="3.4" width="7.2" height="7.2" rx="1.8"/><rect x="3.4" y="13.4" width="7.2" height="7.2" rx="1.8"/><rect x="13.4" y="13.4" width="7.2" height="7.2" rx="1.8"/></svg>
           <span>Обзор</span>
         </button>
-        <button id="nav-upload" class="rail-btn" type="button" aria-label="Загрузить">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5v15M4.5 12h15"/></svg>
+        <button id="nav-upload" class="rail-btn upload" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V6"/><path d="m8 9.5 4-4 4 4"/><path d="M5 19h14"/></svg>
           <span>Загрузить</span>
         </button>
-        <button id="nav-me" class="rail-btn" type="button" aria-label="Мой профиль">
-          <img class="rail-paw" src="paw.png" alt="" />
+        <button id="nav-me" class="rail-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.2" r="3.1"/><path d="M5.2 19.2c1.4-2.8 3.7-4.2 6.8-4.2s5.4 1.4 6.8 4.2"/></svg>
           <span>Профиль</span>
         </button>
-        <button id="nav-settings" class="rail-btn" type="button" aria-label="Настройки">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M16.5 7h3.5M4 12h3.5M10 12h10M4 17h7M13.5 17h6.5"/><circle cx="15.2" cy="7" r="1.7"/><circle cx="8.6" cy="12" r="1.7"/><circle cx="12.2" cy="17" r="1.7"/></svg>
+        <button id="nav-settings" class="rail-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18"/></svg>
           <span>Настройки</span>
         </button>
       </nav>
       <div class="rail-foot">
         <span id="conn-dot" class="dot" title="Нет связи"></span>
-        <button id="nick-btn" class="nick" type="button" title="Ник">?</button>
+        <button id="nick-btn" class="nick" type="button" title="Профиль">?</button>
       </div>
     </aside>
 
     <section class="main">
-      <p id="waking" class="waking" hidden>Сервер просыпается… Бесплатный Render после паузы поднимается около минуты.</p>
+      <p id="waking" class="waking" hidden>Сервер просыпается. Бесплатный Render после паузы поднимается около минуты.</p>
+
       <div id="screen-reels" class="screen">
         <div class="reel-modes" role="tablist" aria-label="Порядок ленты">
           <button id="mode-new" class="mode-btn active" type="button">Новые</button>
@@ -97,6 +81,7 @@
         </div>
         <div id="reel-scroller" class="reel-scroller" tabindex="0"></div>
         <div id="reel-empty" class="empty reel-empty" hidden>
+          <img src="paw.png" alt="" />
           <h2>Пока пусто</h2>
           <p>Загрузите первый ролик — он откроется здесь на весь экран.</p>
           <button id="reel-upload" class="btn primary" type="button">Загрузить видео</button>
@@ -104,94 +89,185 @@
       </div>
 
       <div id="screen-grid" class="screen screen-scroll" hidden>
-      <header class="head">
-        <div class="titles">
-          <p class="eyebrow">Общая лента</p>
-          <h1>МяуТап</h1>
+        <header class="head">
+          <div class="titles">
+            <p class="eyebrow">Общая лента</p>
+            <h1>Обзор</h1>
+          </div>
+          <div class="head-tools">
+            <label class="search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2"/><path d="m16 16.4 4 4"/></svg>
+              <span class="sr">Поиск</span>
+              <input id="search" type="search" placeholder="Название или ник" autocomplete="off" />
+            </label>
+            <button id="refresh" class="btn ghost" type="button">Обновить</button>
+          </div>
+        </header>
+        <p id="banner" class="banner" hidden></p>
+        <p id="count" class="count"></p>
+        <div id="skeleton" class="grid" aria-hidden="true">
+          <div class="skel"></div><div class="skel"></div><div class="skel"></div>
+          <div class="skel"></div><div class="skel"></div><div class="skel"></div>
         </div>
-        <div class="head-tools">
-          <label class="search">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2"/><path d="m16 16.4 4 4"/></svg>
-            <span class="sr">Поиск</span>
-            <input id="search" type="search" placeholder="Поиск по названию или нику" autocomplete="off" />
-          </label>
-          <button id="refresh" class="btn ghost" type="button">Обновить</button>
+        <div id="grid" class="grid"></div>
+        <div id="nomatch" class="empty" hidden>
+          <h2>Ничего не нашлось</h2>
+          <p>Попробуйте другое слово или сбросьте поиск.</p>
         </div>
-      </header>
-
-      <p id="banner" class="banner" hidden></p>
-      <p id="count" class="count"></p>
-
-      <div id="skeleton" class="grid" aria-hidden="true">
-        <div class="skel"></div><div class="skel"></div><div class="skel"></div>
-        <div class="skel"></div><div class="skel"></div><div class="skel"></div>
-      </div>
-      <div id="grid" class="grid"></div>
-      <div id="nomatch" class="empty" hidden>
-        <h2>Ничего не нашлось</h2>
-        <p>Попробуйте другое слово или сбросьте поиск.</p>
-      </div>
-      <div id="empty" class="empty" hidden>
-        <div class="empty-mark" aria-hidden="true"></div>
-        <h2>Пока пусто</h2>
-        <p>Перетащите видео в окно или нажмите «Загрузить». Ролик увидят все, у кого открыт МяуТап.</p>
-        <button id="empty-upload" class="btn primary" type="button">Загрузить видео</button>
-      </div>
-      <div id="offline" class="empty" hidden>
-        <h2>Нет связи с сервером</h2>
-        <p id="offline-text">Проверьте адрес в настройках. Бесплатный Render после паузы просыпается около минуты.</p>
-        <div class="row-actions">
-          <button id="retry" class="btn primary" type="button">Повторить</button>
-          <button id="offline-settings" class="btn ghost" type="button">Настройки</button>
+        <div id="empty" class="empty" hidden>
+          <img src="paw.png" alt="" />
+          <h2>Пока пусто</h2>
+          <p>Перетащите видео в окно или нажмите «Загрузить». Ролик увидят все, у кого открыт МяуТап.</p>
+          <button id="empty-upload" class="btn primary" type="button">Загрузить видео</button>
         </div>
-      </div>
+        <div id="offline" class="empty" hidden>
+          <h2>Нет связи с сервером</h2>
+          <p id="offline-text">Проверьте адрес в настройках. Бесплатный Render после паузы просыпается около минуты.</p>
+          <div class="row-actions">
+            <button id="retry" class="btn primary" type="button">Повторить</button>
+            <button id="offline-settings" class="btn ghost" type="button">Настройки</button>
+          </div>
+        </div>
       </div>
 
       <div id="screen-profile" class="screen screen-scroll" hidden>
-        <button id="profile-back" class="btn ghost" type="button">Назад</button>
+        <button id="profile-back" class="btn ghost back" type="button">Назад</button>
         <div id="profile-card" class="profile-card"></div>
         <div id="profile-grid" class="grid"></div>
       </div>
 
-      <div id="screen-me" class="screen screen-scroll" hidden>
+      <div id="screen-settings" class="screen screen-scroll" hidden>
         <header class="head">
           <div class="titles">
-            <p class="eyebrow">Это видят все</p>
-            <h1>Мой профиль</h1>
+            <p class="eyebrow">МяуТап</p>
+            <h1>Настройки</h1>
           </div>
         </header>
-        <form id="me-form" class="me-form">
-          <label class="avatar-pick">
-            <img id="me-avatar" alt="" hidden />
-            <span id="me-letter" class="avatar-letter big">?</span>
-            <input id="me-file" type="file" accept="image/jpeg,image/png,image/webp" />
-            <span>Сменить аватар</span>
-          </label>
-          <label class="field">
-            <span>Ник</span>
-            <input id="me-nick" type="text" maxlength="40" required placeholder="Например, Маша" />
-          </label>
-          <label class="field">
-            <span>Коротко о себе</span>
-            <textarea id="me-bio" maxlength="280" rows="3" placeholder="Необязательно"></textarea>
-          </label>
-          <p id="me-stats" class="hint"></p>
-          <p id="me-error" class="form-error" hidden></p>
-          <div class="sheet-actions">
-            <button class="btn primary" type="submit">Сохранить профиль</button>
+        <div class="settings-tabs" role="tablist">
+          <button class="mode-btn active" type="button" data-settings-tab="profile">Профиль</button>
+          <button class="mode-btn" type="button" data-settings-tab="account">Аккаунт Google</button>
+          <button class="mode-btn" type="button" data-settings-tab="player">Плеер и интерфейс</button>
+          <button class="mode-btn" type="button" data-settings-tab="about">О приложении</button>
+        </div>
+
+        <section data-settings-panel="profile">
+          <form id="me-form" class="settings-card">
+            <div id="settings-banner" class="settings-banner">
+              <label class="avatar-pick">
+                <img id="me-avatar" alt="" hidden />
+                <span id="me-letter" class="avatar-letter big">?</span>
+                <input id="me-file" type="file" accept="image/jpeg,image/png,image/webp" />
+                <span>Сменить аватар</span>
+              </label>
+            </div>
+            <label class="field">
+              <span>Имя</span>
+              <input id="me-display" type="text" maxlength="60" placeholder="Как к вам обращаться" />
+            </label>
+            <label class="field">
+              <span>Ник</span>
+              <input id="me-nick" type="text" maxlength="40" required placeholder="Например, Маша" />
+            </label>
+            <label class="field">
+              <span>О себе</span>
+              <textarea id="me-bio" maxlength="280" rows="3" placeholder="Коротко о роликах"></textarea>
+            </label>
+            <div class="field">
+              <span>Цвет обложки</span>
+              <div id="banner-swatches" class="swatches">
+                <button class="swatch on" type="button" data-banner="#ff5a36" style="--swatch:#ff5a36" aria-label="Коралловый"></button>
+                <button class="swatch" type="button" data-banner="#7c5cff" style="--swatch:#7c5cff" aria-label="Фиолетовый"></button>
+                <button class="swatch" type="button" data-banner="#3dd6c6" style="--swatch:#3dd6c6" aria-label="Бирюзовый"></button>
+                <button class="swatch" type="button" data-banner="#f5b942" style="--swatch:#f5b942" aria-label="Золотой"></button>
+                <button class="swatch" type="button" data-banner="#5aa6ff" style="--swatch:#5aa6ff" aria-label="Синий"></button>
+                <button class="swatch" type="button" data-banner="#ef5da8" style="--swatch:#ef5da8" aria-label="Розовый"></button>
+              </div>
+            </div>
+            <p id="me-stats" class="hint"></p>
+            <p id="me-error" class="form-error" hidden></p>
+            <div class="sheet-actions">
+              <button class="btn primary" type="submit">Сохранить профиль</button>
+            </div>
+          </form>
+        </section>
+
+        <section data-settings-panel="account" hidden>
+          <div class="settings-card account-card">
+            <p class="eyebrow">Google</p>
+            <h2 id="google-email">Не подключён</h2>
+            <p id="google-status">Войдите через Google, чтобы загружать ролики, ставить лайки и менять профиль.</p>
           </div>
-        </form>
-        <section class="glass premium-card">
-          <p class="eyebrow">МяуТап+</p>
-          <h2 id="premium-title">Бесплатный план</h2>
-          <p id="premium-copy">GIF в комментариях и значок у ника. Номер карты приложение не спрашивает и не хранит.</p>
-          <button id="premium-btn" class="btn primary" type="button">Подключить МяуТап+</button>
+          <section class="settings-card premium-card">
+            <p class="eyebrow">МяуТап+</p>
+            <h2 id="premium-title">Бесплатный план</h2>
+            <p id="premium-copy">GIF в комментариях и значок у ника. Номер карты приложение не спрашивает и не хранит.</p>
+            <button id="premium-btn" class="btn primary" type="button">Подключить МяуТап+</button>
+          </section>
+          <section class="inbox-block">
+            <h2>Вам отправили</h2>
+            <div id="inbox" class="inbox"></div>
+          </section>
+          <button id="logout" class="btn ghost danger" type="button">Выйти из аккаунта</button>
         </section>
-        <section class="inbox-block">
-          <h2>Вам отправили</h2>
-          <div id="inbox" class="inbox"></div>
+
+        <section data-settings-panel="player" hidden>
+          <div class="settings-card">
+            <label class="check-row">
+              <input id="pref-autoplay" type="checkbox" checked />
+              <span>
+                <strong>Автовоспроизведение</strong>
+                <small>Ролик в ленте стартует сам, когда вы на него перелистываете.</small>
+              </span>
+            </label>
+            <label class="check-row">
+              <input id="pref-muted" type="checkbox" />
+              <span>
+                <strong>Начинать без звука</strong>
+                <small>Новые ролики открываются тихими, пока вы не включите звук.</small>
+              </span>
+            </label>
+            <label class="check-row">
+              <input id="pref-loop" type="checkbox" checked />
+              <span>
+                <strong>Повторять ролик</strong>
+                <small>Видео играет по кругу, пока вы не перелистнёте ленту.</small>
+              </span>
+            </label>
+            <label class="field volume-field">
+              <span>Громкость</span>
+              <input id="pref-volume" type="range" min="0" max="100" value="100" />
+            </label>
+          </div>
         </section>
-        <button id="logout" class="btn ghost" type="button">Выйти</button>
+
+        <section data-settings-panel="about" hidden>
+          <div class="settings-card about-card">
+            <img src="paw.png" alt="" />
+            <h2>МяуТап 1.3.0</h2>
+            <p>Общая лента коротких видео. Гости смотрят свободно. Загрузка, лайки, комментарии и профиль — после входа через Google.</p>
+            <p id="version" class="version">МяуТап 1.3.0</p>
+          </div>
+          <form id="settings-form" class="settings-card">
+            <label class="field">
+              <span>Адрес сервера</span>
+              <input id="server-url" type="url" required placeholder="https://videolenta-gvatu.onrender.com" spellcheck="false" />
+            </label>
+            <p class="hint">После деплоя на Render вставьте адрес вида https://имя.onrender.com. Рядом на этом компьютере сервер обычно доступен как http://127.0.0.1:3000.</p>
+            <label class="field">
+              <span>Ключ загрузки</span>
+              <span class="key-row">
+                <input id="settings-key" type="password" maxlength="200" autocomplete="off" placeholder="Если сервер его требует" />
+                <button id="toggle-key" class="btn ghost tiny" type="button">Показать</button>
+              </span>
+            </label>
+            <p id="key-hint" class="hint"></p>
+            <p id="settings-msg" class="form-msg" hidden></p>
+            <div class="sheet-actions">
+              <button id="check-btn" class="btn ghost" type="button">Проверить соединение</button>
+              <button class="btn primary" type="submit">Сохранить</button>
+            </div>
+          </form>
+        </section>
       </div>
     </section>
   </div>
@@ -210,7 +286,10 @@
   <dialog id="upload-dialog">
     <form id="upload-form" class="sheet">
       <div class="sheet-head">
-        <h2>Новое видео</h2>
+        <div>
+          <p class="eyebrow">Публикация</p>
+          <h2>Новое видео</h2>
+        </div>
         <button class="icon-x" type="button" data-close aria-label="Закрыть">×</button>
       </div>
       <label class="pick" id="pick">
@@ -223,8 +302,8 @@
         <input id="title" type="text" maxlength="140" required placeholder="Как назвать ролик" />
       </label>
       <label class="field">
-        <span>Ваш ник</span>
-        <input id="nickname" type="text" maxlength="40" required placeholder="Как вас подписать" />
+        <span>Ник аккаунта</span>
+        <input id="nickname" type="text" maxlength="40" required readonly />
       </label>
       <div id="progress-wrap" class="progress-wrap" hidden>
         <progress id="progress" max="100" value="0"></progress>
@@ -238,39 +317,11 @@
     </form>
   </dialog>
 
-  <dialog id="settings-dialog">
-    <form id="settings-form" class="sheet">
-      <div class="sheet-head">
-        <h2>Настройки</h2>
-        <button class="icon-x" type="button" data-close aria-label="Закрыть">×</button>
-      </div>
-      <label class="field">
-        <span>Адрес сервера</span>
-        <input id="server-url" type="url" required placeholder="https://videolenta-gvatu.onrender.com" spellcheck="false" />
-      </label>
-      <p class="hint">После деплоя на Render вставьте адрес вида https://имя.onrender.com. Рядом на этом компьютере сервер обычно доступен как http://127.0.0.1:3000. Ник, аватар и био задаются во вкладке «Профиль».</p>
-      <label class="field">
-        <span>Ключ загрузки</span>
-        <span class="key-row">
-          <input id="settings-key" type="password" maxlength="200" autocomplete="off" placeholder="Если сервер его требует" />
-          <button id="toggle-key" class="btn ghost tiny" type="button">Показать</button>
-        </span>
-      </label>
-      <p id="key-hint" class="hint"></p>
-      <p id="settings-msg" class="form-msg" hidden></p>
-      <div class="sheet-actions">
-        <button id="check-btn" class="btn ghost" type="button">Проверить соединение</button>
-        <button class="btn primary" type="submit">Сохранить</button>
-      </div>
-      <p id="version" class="version"></p>
-    </form>
-  </dialog>
-
   <dialog id="comment-dialog">
     <form id="comment-form" class="tt-comments">
       <div class="tt-grab" aria-hidden="true"></div>
       <div class="tt-head">
-        <h2 id="comment-title">0 комментариев</h2>
+        <h2 id="comment-title">Комментарии</h2>
         <button class="tt-x" type="button" data-close aria-label="Закрыть">×</button>
       </div>
       <div id="comment-list" class="tt-list"></div>
@@ -292,10 +343,13 @@
   <dialog id="share-dialog">
     <form id="share-form" class="sheet">
       <div class="sheet-head">
-        <h2>Поделиться</h2>
+        <div>
+          <p class="eyebrow">Отправить</p>
+          <h2>Поделиться</h2>
+        </div>
         <button class="icon-x" type="button" data-close aria-label="Закрыть">×</button>
       </div>
-      <p class="hint">Ссылка откроет ролик. Или отправьте его человеку с аккаунтом МяуТап — он появится у него в профиле.</p>
+      <p class="hint">Ссылка откроет ролик. Или отправьте его человеку с аккаунтом МяуТап — он появится у него во входящих.</p>
       <button id="share-copy" class="btn ghost" type="button">Скопировать ссылку</button>
       <label class="field">
         <span>Ник получателя</span>
@@ -306,19 +360,6 @@
         <button class="btn primary" type="submit">Отправить</button>
       </div>
     </form>
-  </dialog>
-
-  <dialog id="player-dialog" class="player-dialog">
-    <div class="sheet player-sheet">
-      <button class="icon-x player-x" type="button" data-close aria-label="Закрыть">×</button>
-      <div class="stage">
-        <video id="player" controls playsinline></video>
-      </div>
-      <div class="player-meta">
-        <h2 id="player-title"></h2>
-        <p id="player-sub"></p>
-      </div>
-    </div>
   </dialog>
 
   <script src="app.js"></script>

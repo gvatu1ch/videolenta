@@ -135,8 +135,11 @@ export function createMeta(storage) {
           const next = {
             id: input.id,
             nickname: input.nickname,
+            displayName: input.displayName != null ? input.displayName : (prev?.displayName || ''),
             bio: input.bio != null ? input.bio : (prev?.bio || ''),
             avatarExt: input.avatarExt !== undefined ? input.avatarExt : (prev?.avatarExt || null),
+            pictureUrl: input.pictureUrl !== undefined ? input.pictureUrl : (prev?.pictureUrl || ''),
+            banner: input.banner != null ? input.banner : (prev?.banner || '#ff5a36'),
             createdAt: prev?.createdAt || new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           };

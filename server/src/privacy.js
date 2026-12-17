@@ -7,41 +7,42 @@ export function privacyPolicyHtml() {
   <title>Политика конфиденциальности — МяуТап</title>
   <style>
     :root { color-scheme: dark; }
-    body { margin: 0; background: #000; color: #f5f5f5; font: 16px/1.55 "Segoe UI", sans-serif; }
+    body { margin: 0; background: #090a0d; color: #f6f3ee; font: 16px/1.55 "Segoe UI", sans-serif; }
     main { max-width: 720px; margin: 0 auto; padding: 48px 20px 72px; }
     h1 { font-size: 32px; letter-spacing: -0.03em; margin: 0 0 8px; }
     h2 { font-size: 20px; margin: 32px 0 8px; }
-    p, li { color: #d0d0d0; }
+    p, li { color: #d9d3cb; }
     a { color: #fff; }
-    .en { color: #9a9a9a; }
+    .en { color: #a39e96; }
   </style>
 </head>
 <body>
   <main>
     <h1>Политика конфиденциальности</h1>
-    <p>МяуТап (MeowTap)</p>
+    <p>МяуТап (MeowTap) 1.3.0</p>
     <p class="en">Privacy policy for MeowTap.</p>
 
     <h2>Какие данные мы храним</h2>
-    <p>Мы храним адрес электронной почты, никнейм и видео, которые вы сами загружаете. Почта нужна, чтобы отправить одноразовый код подтверждения при регистрации и при входе.</p>
-    <p class="en">We store your email address, nickname, and the videos you upload. The email address is used to send a one-time confirmation code when you register and when you sign in.</p>
+    <p>Вход выполняется через Google. Мы храним идентификатор Google, адрес электронной почты, имя, ссылку на аватар Google, никнейм и видео, которые вы сами загружаете. Почта нужна, чтобы показать привязанный аккаунт. Письма с кодами МяуТап не отправляет.</p>
+    <p class="en">You sign in with Google. We store your Google identifier, email address, name, Google avatar URL, nickname, and the videos you upload. The email is shown as the linked account. MeowTap does not send confirmation codes.</p>
     <ul>
-      <li>Email — только для кода подтверждения регистрации и входа.</li>
-      <li>Никнейм — имя, которое видно в ленте и в профиле.</li>
+      <li>Google — идентификатор, почта, имя и ссылка на аватар, которые отдаёт Google при входе.</li>
+      <li>Никнейм и имя — то, что видно в ленте и в профиле. Ник можно сменить.</li>
       <li>Загруженные видео — ролики, название, дата и превью.</li>
+      <li>Настройки плеера — автовоспроизведение, звук и повтор, если вы их сохранили.</li>
     </ul>
 
     <h2>Как используется почта</h2>
-    <p>Адрес электронной почты используется только для транзакционных кодов подтверждения. Мы не делаем рассылок, не продаём адрес и не передаём его третьим лицам для рекламы или спама. Письмо с кодом уходит по HTTPS: через вебхук, Brevo или Resend. Если эти каналы не заданы, письмо может уйти через Gmail (SMTP) — только чтобы код дошёл до вас, и ни для чего другого.</p>
-    <p class="en">Your email is used only for transactional confirmation codes. We do not send newsletters or spam, and we do not sell or share the address with third parties for marketing. The code is sent over HTTPS via a webhook, Brevo, or Resend. If those are not configured, Gmail (SMTP) may deliver it, and only so the code can reach you.</p>
+    <p>Адрес электронной почты приходит от Google и хранится только как признак связанного аккаунта. Мы не делаем рассылок, не продаём адрес и не передаём его третьим лицам для рекламы или спама.</p>
+    <p class="en">Your email comes from Google and is stored only to show the linked account. We do not send newsletters or spam, and we do not sell or share the address with third parties for marketing.</p>
 
-    <h2>Срок кода</h2>
-    <p>Код действует 10 минут и принимается один раз. После этого он становится недействительным.</p>
-    <p class="en">A code works for 10 minutes and can be used once.</p>
+    <h2>Сессия</h2>
+    <p>После входа приложение получает сессию на 30 дней. Её можно завершить кнопкой «Выйти из аккаунта».</p>
+    <p class="en">After sign-in the app keeps a session for 30 days. You can end it with the sign-out button.</p>
 
     <h2>Контакты</h2>
-    <p>По вопросам этих данных напишите на адрес, с которого приходит код подтверждения.</p>
-    <p class="en">For privacy questions, use the address that sends the confirmation code.</p>
+    <p>По вопросам этих данных напишите владельцу приложения МяуТап.</p>
+    <p class="en">For privacy questions, contact the MeowTap owner.</p>
   </main>
 </body>
 </html>`;

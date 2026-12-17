@@ -11,7 +11,7 @@ import { createRateLimiter } from '../src/ratelimit.js';
 import { describeRange, parseRange } from '../src/range.js';
 import { cleanText, uploadKeyOk, videoExt } from '../src/util.js';
 import { createApp } from '../src/app.js';
-import { createMailer, mailChannel, mailSettings, mailWarnings } from '../src/mail.js';
+import { DESKTOP_SUCCESS, missingGoogleMessage } from '../src/google.js';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -68,6 +68,8 @@ function diskConfig(dir, extra = {}) {
     STORAGE_BACKEND: 'disk',
     DATA_DIR: dir,
     UPLOAD_KEY: 'test-key',
+    GOOGLE_CLIENT_ID: 'test-client.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'test-secret',
     MAX_UPLOAD_MB: '32',
     RATE_LIMIT_UPLOADS: '50',
     RATE_LIMIT_GLOBAL: '100',
@@ -76,34 +78,73 @@ function diskConfig(dir, extra = {}) {
   return { ...config, ...extra };
 }
 
-function testMailer() {
-  const messages = [];
+function jsonResponse(status, data) {
+  const text = JSON.stringify(data);
   return {
-    configured: true,
-    messages,
-    async sendCode(message) {
-      messages.push(message);
-    },
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => text,
+    json: async () => data,
   };
 }
 
-async function registerAccount(base, mailer, { nickname, password = 'night-cat', email }) {
-  const asked = await fetch(`${base}/api/auth/email-code`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email, purpose: 'register' }),
+function googleDouble() {
+  const people = new Map();
+  const fetchImpl = async (url, init = {}) => {
+    const target = new URL(url);
+    if (target.pathname === '/token') {
+      const params = new URLSearchParams(init.body);
+      const person = people.get(params.get('code'));
+      if (!person) return jsonResponse(400, { error: 'invalid_grant' });
+      const payload = Buffer.from(JSON.stringify({
+        sub: person.sub,
+        email: person.email,
+        name: person.name,
+        picture: person.picture || '',
+      })).toString('base64url');
+      return jsonResponse(200, {
+        access_token: `token-${person.sub}`,
+        id_token: `x.${payload}.y`,
+        token_type: 'Bearer',
+      });
+    }
+    if (String(target.pathname).endsWith('/userinfo')) {
+      const header = init.headers?.Authorization || init.headers?.authorization || '';
+      const sub = String(header).replace(/^Bearer token-/, '');
+      const person = people.get(sub);
+      if (!person) return jsonResponse(401, {});
+      return jsonResponse(200, {
+        sub: person.sub,
+        email: person.email,
+        name: person.name,
+        picture: person.picture || '',
+      });
+    }
+    throw new Error(`unexpected google url ${url}`);
+  };
+  return {
+    fetch: fetchImpl,
+    add(person) { people.set(person.sub, person); },
+  };
+}
+
+async function loginGoogle(base, google, { name, email, sub, picture = '' }) {
+  google.add({ name, email, sub, picture });
+  const state = `${randomUUID().replace(/-/g, '')}${randomUUID().replace(/-/g, '')}`;
+  const start = await fetch(`${base}/api/auth/google/start?mode=desktop&state=${state}`, { redirect: 'manual' });
+  assert.equal(start.status, 302, await start.text());
+  const callback = await fetch(`${base}/api/auth/google/callback?code=${encodeURIComponent(sub)}&state=${state}`, {
+    headers: { accept: 'text/html' },
   });
-  const askedBody = await asked.json();
-  assert.equal(asked.status, 200, JSON.stringify(askedBody));
-  const code = mailer.messages.at(-1)?.code;
-  const res = await fetch(`${base}/api/auth/register`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ nickname, password, email, code }),
-  });
-  const json = await res.json();
-  assert.equal(res.status, 201, JSON.stringify(json));
-  return json;
+  const html = await callback.text();
+  assert.equal(callback.status, 200, html);
+  assert.match(html, /Вход в МяуТап выполнен/);
+  const polled = await fetch(`${base}/api/auth/google/poll?state=${state}`);
+  const body = await polled.json();
+  assert.equal(polled.status, 200, JSON.stringify(body));
+  assert.equal(body.status, 'ready');
+  assert.match(body.token, /^[a-f0-9]{64}$/i);
+  return body;
 }
 
 async function postVideo(base, { title, nickname, key = 'test-key', filename = 'clip.mp4', data, thumb, profileId, token }) {
@@ -182,12 +223,14 @@ test('missing S3 settings fall back to disk and uploads work without a key', asy
     RATE_LIMIT_UPLOADS: '20',
     RATE_LIMIT_GLOBAL: '20',
     MAX_UPLOAD_MB: '8',
+    GOOGLE_CLIENT_ID: 'test-client.apps.googleusercontent.com',
+    GOOGLE_CLIENT_SECRET: 'test-secret',
   });
   assert.equal(config.storageBackend, 'disk');
   assert.equal(config.storageFallback, true);
   assert.equal(config.uploadKey, '');
-  const mailer = testMailer();
-  const { app } = await createApp({ config, mailer });
+  const google = googleDouble();
+  const { app } = await createApp({ config, googleFetch: google.fetch });
   const server = await listen(app);
   try {
     const health = await (await fetch(`${server.base}/health`)).json();
@@ -201,9 +244,10 @@ test('missing S3 settings fall back to disk and uploads work without a key', asy
       data: videoBytes(256, 11),
     });
     assert.equal(anonymous.status, 401);
-    const account = await registerAccount(server.base, mailer, {
-      nickname: 'Маша',
+    const account = await loginGoogle(server.base, google, {
+      name: 'Маша',
       email: 'masha@example.com',
+      sub: 'masha-nokey',
     });
     const uploaded = await postVideo(server.base, {
       title: 'Без ключа',
@@ -224,14 +268,14 @@ test('missing S3 settings fall back to disk and uploads work without a key', asy
 test('upload, shared feed, range stream, thumbnail, restart', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'videolenta-'));
   const config = diskConfig(dir);
-  const mailer = testMailer();
-  const { app } = await createApp({ config, mailer });
+  const google = googleDouble();
+  const { app } = await createApp({ config, googleFetch: google.fetch });
   const server = await listen(app);
   const first = videoBytes(48 * 1024, 3);
   const second = videoBytes(8 * 1024, 9);
-  const masha = await registerAccount(server.base, mailer, { nickname: 'Маша', email: 'masha@example.com' });
-  const ilya = await registerAccount(server.base, mailer, { nickname: 'Илья', email: 'ilya@example.com' });
-  const lena = await registerAccount(server.base, mailer, { nickname: 'Лена', email: 'lena@example.com' });
+  const masha = await loginGoogle(server.base, google, { name: 'Маша', email: 'masha@example.com', sub: 'masha-feed' });
+  const ilya = await loginGoogle(server.base, google, { name: 'Илья', email: 'ilya@example.com', sub: 'ilya-feed' });
+  const lena = await loginGoogle(server.base, google, { name: 'Лена', email: 'lena@example.com', sub: 'lena-feed' });
 
   try {
     const health = await fetch(`${server.base}/health`);
@@ -386,10 +430,10 @@ test('upload, shared feed, range stream, thumbnail, restart', async () => {
 test('rejects oversized uploads and rate-limits an address', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'videolenta-limit-'));
   const config = diskConfig(dir, { maxUploadBytes: 100, maxUploadMb: 1 });
-  const mailer = testMailer();
-  const { app } = await createApp({ config, mailer });
+  const google = googleDouble();
+  const { app } = await createApp({ config, googleFetch: google.fetch });
   const server = await listen(app);
-  const account = await registerAccount(server.base, mailer, { nickname: 'Маша', email: 'masha@example.com' });
+  const account = await loginGoogle(server.base, google, { name: 'Маша', email: 'masha@example.com', sub: 'masha-limit' });
   try {
     const tooBig = await postVideo(server.base, {
       title: 'Большой',
@@ -407,15 +451,16 @@ test('rejects oversized uploads and rate-limits an address', async () => {
   }
 
   const limitedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'videolenta-rate-'));
-  const limitedMailer = testMailer();
+  const limitedGoogle = googleDouble();
   const limited = await createApp({
     config: diskConfig(limitedDir, { rateLimitUploads: 2, rateLimitGlobal: 10 }),
-    mailer: limitedMailer,
+    googleFetch: limitedGoogle.fetch,
   });
   const limitedServer = await listen(limited.app);
-  const limitedAccount = await registerAccount(limitedServer.base, limitedMailer, {
-    nickname: 'Маша',
+  const limitedAccount = await loginGoogle(limitedServer.base, limitedGoogle, {
+    name: 'Маша',
     email: 'masha@example.com',
+    sub: 'masha-rate',
   });
   try {
     const ok1 = await postVideo(limitedServer.base, {
@@ -449,11 +494,12 @@ test('profiles, unique nicknames, likes and views survive restart', async () => 
   const config = diskConfig(dir);
   const alice = '11111111-1111-4111-8111-111111111111';
   const bob = '22222222-2222-4222-8222-222222222222';
-  const mailer = testMailer();
-  const { app } = await createApp({ config, mailer });
+  const google = googleDouble();
+  const { app } = await createApp({ config, googleFetch: google.fetch });
   const server = await listen(app);
   let videoId = '';
-  const author = await registerAccount(server.base, mailer, { nickname: 'Автор', email: 'author@example.com' });
+  const author = await loginGoogle(server.base, google, { name: 'Автор', email: 'author@example.com', sub: 'author-social' });
+  const fan = await loginGoogle(server.base, google, { name: 'Фан', email: 'fan@example.com', sub: 'fan-social' });
   try {
     const created = await fetch(`${server.base}/api/profiles/${alice}`, {
       method: 'PUT',
@@ -517,23 +563,28 @@ test('profiles, unique nicknames, likes and views survive restart', async () => 
     });
     assert.equal(clash.status, 401);
 
-    async function react(action, deviceId) {
+    async function react(action, deviceId, token) {
       const res = await fetch(`${server.base}/api/videos/${videoId}/${action}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ deviceId }),
       });
       return { status: res.status, json: await res.json() };
     }
 
-    const like = await react('like', alice);
+    const guestLike = await react('like', alice);
+    assert.equal(guestLike.status, 401);
+    const like = await react('like', alice, author.token);
     assert.equal(like.json.likes, 1);
     assert.equal(like.json.liked, true);
-    const again = await react('like', alice);
+    const again = await react('like', alice, author.token);
     assert.equal(again.json.likes, 1);
-    const bobLike = await react('like', bob);
+    const bobLike = await react('like', bob, fan.token);
     assert.equal(bobLike.json.likes, 2);
-    const unlike = await react('unlike', alice);
+    const unlike = await react('unlike', alice, author.token);
     assert.equal(unlike.json.likes, 1);
     assert.equal(unlike.json.liked, false);
 
@@ -584,45 +635,43 @@ const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA
 test('accounts, premium GIF comments, follows and shares', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-auth-'));
   const config = diskConfig(dir, { uploadKey: '' });
-  const mailer = testMailer();
-  const { app } = await createApp({ config, mailer });
+  const google = googleDouble();
+  const { app } = await createApp({ config, googleFetch: google.fetch });
   const server = await listen(app);
   try {
-    const created = await registerAccount(server.base, mailer, {
-      nickname: 'Маша',
+    const created = await loginGoogle(server.base, google, {
+      name: 'Маша',
       email: 'masha@example.com',
+      sub: 'google-masha',
+      picture: 'https://lh3.googleusercontent.com/a/masha',
     });
     assert.equal(created.account.email, 'masha@example.com');
     assert.equal(created.account.premium, false);
     assert.equal(created.account.plan, 'free');
+    assert.equal(created.account.google, true);
+    assert.equal(created.account.nickname, 'Маша');
     assert.equal(typeof created.token, 'string');
     assert.equal(created.account.salt, undefined);
     assert.equal(created.account.hash, undefined);
+    assert.equal(created.account.preferences.autoplay, true);
+    assert.equal(created.account.preferences.loop, true);
+    assert.equal(created.account.preferences.startMuted, false);
 
-    const wrong = await fetch(`${server.base}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ nickname: 'Маша', password: 'wrong-pass' }),
+    const again = await loginGoogle(server.base, google, {
+      name: 'Маша',
+      email: 'masha@example.com',
+      sub: 'google-masha',
+      picture: 'https://lh3.googleusercontent.com/a/masha',
     });
-    assert.equal(wrong.status, 401);
+    assert.equal(again.account.id, created.account.id);
 
-    const codeAsk = await fetch(`${server.base}/api/auth/email-code`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'other@example.com', purpose: 'register' }),
+    const other = await loginGoogle(server.base, google, {
+      name: 'Маша',
+      email: 'other@example.com',
+      sub: 'google-other',
     });
-    assert.equal(codeAsk.status, 200);
-    const taken = await fetch(`${server.base}/api/auth/register`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        nickname: 'маша',
-        password: 'night-cat',
-        email: 'other@example.com',
-        code: mailer.messages.at(-1).code,
-      }),
-    });
-    assert.equal(taken.status, 409);
+    assert.notEqual(other.account.nickname, 'Маша');
+    assert.match(other.account.nickname, /Маша/);
 
     const auth = { authorization: `Bearer ${created.token}` };
     const me = await fetch(`${server.base}/api/me`, { headers: auth });
@@ -646,6 +695,68 @@ test('accounts, premium GIF comments, follows and shares', async () => {
     const editedBody = await edited.json();
     assert.equal(edited.status, 200, JSON.stringify(editedBody));
     assert.equal(editedBody.profile.bio, 'Ночные ролики');
+    assert.equal(editedBody.profile.avatarUrl, 'https://lh3.googleusercontent.com/a/masha');
+
+    const renamed = await fetch(`${server.base}/api/profiles/${created.account.id}`, {
+      method: 'PUT',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        nickname: 'Маша',
+        displayName: 'Мария',
+        bio: 'Ночные ролики',
+        banner: '#7c5cff',
+      }),
+    });
+    const renamedBody = await renamed.json();
+    assert.equal(renamed.status, 200, JSON.stringify(renamedBody));
+    assert.equal(renamedBody.profile.displayName, 'Мария');
+    assert.equal(renamedBody.profile.banner, '#7c5cff');
+
+    const clash = await fetch(`${server.base}/api/profiles/${created.account.id}`, {
+      method: 'PUT',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ nickname: other.account.nickname, bio: 'Ночные ролики' }),
+    });
+    assert.equal(clash.status, 409);
+
+    const badBanner = await fetch(`${server.base}/api/profiles/${created.account.id}`, {
+      method: 'PUT',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ nickname: 'Маша', bio: 'Ночные ролики', banner: 'red' }),
+    });
+    assert.equal(badBanner.status, 400);
+
+    const prefs = await fetch(`${server.base}/api/me/preferences`, {
+      method: 'PUT',
+      headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ autoplay: false, startMuted: true, loop: false, volume: 0.4 }),
+    });
+    const prefsBody = await prefs.json();
+    assert.equal(prefs.status, 200, JSON.stringify(prefsBody));
+    assert.equal(prefsBody.account.preferences.autoplay, false);
+    assert.equal(prefsBody.account.preferences.startMuted, true);
+    assert.equal(prefsBody.account.preferences.loop, false);
+    assert.equal(prefsBody.account.preferences.volume, 0.4);
+
+    const avatar = multipart([
+      { name: 'nickname', value: 'Маша' },
+      { name: 'displayName', value: 'Мария' },
+      { name: 'bio', value: 'Ночные ролики' },
+      { name: 'banner', value: '#7c5cff' },
+      { name: 'avatar', file: 'face.png', type: 'image/png', data: PNG },
+    ]);
+    const withAvatar = await fetch(`${server.base}/api/profiles/${created.account.id}`, {
+      method: 'PUT',
+      headers: { ...auth, 'content-type': avatar.contentType },
+      body: avatar.body,
+    });
+    const avatarBody = await withAvatar.json();
+    assert.equal(withAvatar.status, 200, JSON.stringify(avatarBody));
+    assert.equal(avatarBody.profile.hasAvatar, true);
+    assert.match(avatarBody.profile.avatarUrl, /\/api\/profiles\//);
+    const face = await fetch(`${server.base}${avatarBody.profile.avatarUrl}`);
+    assert.equal(face.status, 200);
+    assert.deepEqual(Buffer.from(await face.arrayBuffer()), PNG);
 
     const uploaded = await postVideo(server.base, {
       title: 'Ночь',
@@ -715,9 +826,10 @@ test('accounts, premium GIF comments, follows and shares', async () => {
     assert.equal(gifFile.headers.get('content-type'), 'image/gif');
     assert.deepEqual(Buffer.from(await gifFile.arrayBuffer()), GIF);
 
-    const ilya = await registerAccount(server.base, mailer, {
-      nickname: 'Илья',
+    const ilya = await loginGoogle(server.base, google, {
+      name: 'Илья',
       email: 'ilya@example.com',
+      sub: 'google-ilya',
     });
 
     const share = await fetch(`${server.base}/api/videos/${videoId}/share`, {
@@ -758,430 +870,176 @@ test('accounts, premium GIF comments, follows and shares', async () => {
   }
 });
 
-test('privacy page, upload auth and Resend confirmation codes', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-mail-'));
-  const plain = await createApp({ config: diskConfig(dir, { uploadKey: '' }) });
-  const plainServer = await listen(plain.app);
+test('privacy page no longer promises email codes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-privacy-'));
+  const { app } = await createApp({ config: diskConfig(dir, { uploadKey: '' }) });
+  const server = await listen(app);
   try {
-    const page = await fetch(`${plainServer.base}/privacy-policy`);
+    const page = await fetch(`${server.base}/privacy-policy`);
     assert.equal(page.status, 200);
     assert.match(page.headers.get('content-type'), /html/);
     const html = await page.text();
     assert.match(html, /МяуТап/);
     assert.match(html, /MeowTap/);
-    assert.match(html, /не передаём его третьим лицам|не передаём адрес|не продаём адрес/);
-    const redirect = await fetch(`${plainServer.base}/privacy`, { redirect: 'manual' });
+    assert.match(html, /не продаём адрес/);
+    assert.doesNotMatch(html, /SMTP|Resend|Brevo/);
+    const redirect = await fetch(`${server.base}/privacy`, { redirect: 'manual' });
     assert.equal(redirect.status, 302);
     assert.equal(redirect.headers.get('location'), '/privacy-policy');
-    const blocked = await postVideo(plainServer.base, {
+    const blocked = await postVideo(server.base, {
       title: 'Гость',
       nickname: 'Гость',
       key: '',
       data: videoBytes(32, 1),
     });
     assert.equal(blocked.status, 401);
-    const unsent = await fetch(`${plainServer.base}/api/auth/email-code`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'person@example.com', purpose: 'register' }),
-    });
-    const unsentBody = await unsent.json();
-    assert.equal(unsent.status, 503, JSON.stringify(unsentBody));
-    assert.match(unsentBody.error, /не настроена/);
-  } finally {
-    await plainServer.close();
-  }
-
-  const calls = [];
-  const mailer = createMailer({
-    apiKey: 're_test',
-    from: 'МяуТап <codes@meowtap.test>',
-  }, async (url, init) => {
-    calls.push({ url, init });
-    return { ok: true, status: 200, json: async () => ({ id: 'email_123' }), text: async () => '' };
-  });
-  await mailer.sendCode({ to: 'person@example.com', code: '123456', purpose: 'register' });
-  assert.equal(calls[0].url, 'https://api.resend.com/emails');
-  assert.equal(calls[0].init.headers.Authorization, 'Bearer re_test');
-  assert.match(calls[0].init.headers['Idempotency-Key'], /^[0-9a-f-]{36}$/i);
-  const message = JSON.parse(calls[0].init.body);
-  assert.equal(message.from, 'МяуТап <codes@meowtap.test>');
-  assert.deepEqual(message.to, ['person@example.com']);
-  assert.match(message.text, /123456/);
-  assert.match(message.html, /123456/);
-
-  let attempts = 0;
-  const flaky = createMailer({ apiKey: 're_test', from: 'МяуТап <onboarding@resend.dev>' }, async () => {
-    attempts += 1;
-    if (attempts === 1) return { ok: false, status: 500, text: async () => 'down', json: async () => ({}) };
-    return { ok: true, status: 200, json: async () => ({ id: 'email_retry' }), text: async () => '' };
-  });
-  await flaky.sendCode({ to: 'person@example.com', code: '654321', purpose: 'login' });
-  assert.equal(attempts, 2);
-
-  let rejected = 0;
-  const clientError = createMailer({ apiKey: 're_test', from: 'МяуТап <onboarding@resend.dev>' }, async () => {
-    rejected += 1;
-    return { ok: false, status: 422, text: async () => 'bad', json: async () => ({}) };
-  });
-  await assert.rejects(
-    () => clientError.sendCode({ to: 'person@example.com', code: '111111', purpose: 'register' }),
-    (err) => err.code === 'MAIL_FAILED',
-  );
-  assert.equal(rejected, 1);
-
-  const bare = createMailer({ apiKey: '', from: '' });
-  await assert.rejects(
-    () => bare.sendCode({ to: 'a@b.c', code: '000000', purpose: 'register' }),
-    (err) => err.code === 'MAIL_UNCONFIGURED',
-  );
-
-  const expiredDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-code-'));
-  const expiredMailer = testMailer();
-  const expired = await createApp({
-    config: diskConfig(expiredDir, { uploadKey: '', mail: { codeTtlMs: 0 } }),
-    mailer: expiredMailer,
-  });
-  const expiredServer = await listen(expired.app);
-  try {
-    const asked = await fetch(`${expiredServer.base}/api/auth/email-code`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'late@example.com', purpose: 'register' }),
-    });
-    assert.equal(asked.status, 200);
-    const late = await fetch(`${expiredServer.base}/api/auth/register`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        nickname: 'Поздний',
-        password: 'night-cat',
-        email: 'late@example.com',
-        code: expiredMailer.messages.at(-1).code,
-      }),
-    });
-    const lateBody = await late.json();
-    assert.equal(late.status, 400, JSON.stringify(lateBody));
-    assert.match(lateBody.error, /истёк/);
-  } finally {
-    await expiredServer.close();
-  }
-});
-
-test('Gmail SMTP sends the code when no HTTPS transport is configured', async () => {
-  const parsed = mailSettings({
-    SMTP_USER: ' example@gmail.com ',
-    SMTP_PASS: 'abcd efgh ijkl mnop',
-    SMTP_FROM_NAME: '',
-    RESEND_API_KEY: 're_fallback',
-    RESEND_FROM_EMAIL: 'codes@meowtap.test',
-  });
-  assert.equal(parsed.smtp.user, 'example@gmail.com');
-  assert.equal(parsed.smtp.pass, 'abcdefghijklmnop');
-  assert.equal(parsed.smtp.host, 'smtp.gmail.com');
-  assert.equal(parsed.smtp.port, 465);
-  assert.equal(parsed.smtp.fromName, 'МяуТап');
-  assert.equal(mailChannel(parsed), 'Resend API');
-  assert.equal(mailChannel(mailSettings({
-    SMTP_USER: 'example@gmail.com',
-    SMTP_PASS: 'abcdefghijklmnop',
-  })), 'Gmail SMTP');
-  assert.deepEqual(mailWarnings(parsed), []);
-
-  const starTls = mailSettings({ SMTP_USER: 'a@gmail.com', SMTP_PASS: 'x', SMTP_PORT: '587' });
-  assert.equal(starTls.smtp.port, 587);
-
-  const transports = [];
-  let fetched = 0;
-  const smtp = createMailer({
-    smtp: { user: 'example@gmail.com', pass: 'abcd efgh ijkl mnop', port: 465, fromName: 'МяуТап' },
-    apiKey: '',
-    from: '',
-  }, async () => {
-    fetched += 1;
-    throw new Error('HTTPS не должен вызываться, пока задан только SMTP');
-  }, (options) => {
-    transports.push(options);
-    return {
-      sendMail: async (message) => {
-        transports.at(-1).message = message;
-        return { messageId: '<code@gmail.com>' };
-      },
-    };
-  });
-  await smtp.sendCode({ to: 'person@example.com', code: '123456', purpose: 'register' });
-  assert.equal(fetched, 0);
-  assert.equal(transports.length, 1);
-  assert.equal(transports[0].host, 'smtp.gmail.com');
-  assert.equal(transports[0].port, 465);
-  assert.equal(transports[0].secure, true);
-  assert.equal(transports[0].requireTLS, false);
-  assert.equal(transports[0].auth.user, 'example@gmail.com');
-  assert.equal(transports[0].auth.pass, 'abcdefghijklmnop');
-  assert.equal(transports[0].message.from, 'МяуТап <example@gmail.com>');
-  assert.equal(transports[0].message.to, 'person@example.com');
-  assert.match(transports[0].message.html, /123456/);
-  assert.match(transports[0].message.text, /123456/);
-
-  const starttlsCalls = [];
-  const starttls = createMailer({
-    smtp: { user: 'example@gmail.com', pass: 'secret', host: 'smtp.gmail.com', port: 587 },
-  }, fetch, (options) => {
-    starttlsCalls.push(options);
-    return { sendMail: async () => ({ messageId: '<tls@gmail.com>' }) };
-  });
-  await starttls.sendCode({ to: 'person@example.com', code: '654321', purpose: 'login' });
-  assert.equal(starttlsCalls[0].port, 587);
-  assert.equal(starttlsCalls[0].secure, false);
-  assert.equal(starttlsCalls[0].requireTLS, true);
-
-  const logs = [];
-  const original = console.error;
-  console.error = (...args) => logs.push(args.join(' '));
-  try {
-    const bare = createMailer({ apiKey: '', from: '', smtp: { user: '', pass: '' } });
-    await assert.rejects(
-      () => bare.sendCode({ to: 'a@b.c', code: '000000', purpose: 'register' }),
-      (err) => err.code === 'MAIL_UNCONFIGURED' && /не настроена/.test(err.message),
-    );
-  } finally {
-    console.error = original;
-  }
-  assert.match(logs.join('\n'), /SMTP_USER/);
-  assert.match(logs.join('\n'), /SMTP_PASS/);
-  assert.match(logs.join('\n'), /RESEND_API_KEY/);
-  assert.equal(mailChannel({ apiKey: 're_only' }), 'Resend API');
-  assert.match(mailWarnings({ smtp: { user: 'a@gmail.com', pass: '' }, apiKey: 're_only' }).join('\n'), /SMTP_PASS/);
-});
-
-test('HTTPS webhook and Brevo send the code before Resend and SMTP', async () => {
-  const webhookSettings = mailSettings({
-    MAIL_WEBHOOK_URL: ' https://script.google.com/macros/s/abc/exec ',
-    MAIL_WEBHOOK_SECRET: ' top-secret ',
-    MAIL_FROM_NAME: '',
-    BREVO_API_KEY: 'xkeysib-test',
-    BREVO_FROM_EMAIL: 'brevo@meowtap.test',
-    RESEND_API_KEY: 're_test',
-    SMTP_USER: 'example@gmail.com',
-    SMTP_PASS: 'secret',
-  });
-  assert.equal(webhookSettings.webhook.url, 'https://script.google.com/macros/s/abc/exec');
-  assert.equal(webhookSettings.webhook.secret, 'top-secret');
-  assert.equal(webhookSettings.webhook.fromName, 'МяуТап');
-  assert.equal(mailChannel(webhookSettings), 'HTTPS Webhook');
-
-  const calls = [];
-  const mailer = createMailer(webhookSettings, async (url, init) => {
-    calls.push({ url, init });
-    const body = JSON.parse(init.body);
-    if (body.to === 'bad@example.com') {
-      return { ok: true, status: 200, text: async () => '{"error":"quota"}' };
-    }
-    return { ok: true, status: 200, text: async () => '{"ok":true}' };
-  });
-  await mailer.sendCode({ to: 'person@example.com', code: '123456', purpose: 'register' });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, webhookSettings.webhook.url);
-  assert.equal(calls[0].init.method, 'POST');
-  assert.equal(calls[0].init.redirect, 'follow');
-  const sent = JSON.parse(calls[0].init.body);
-  assert.equal(sent.secret, 'top-secret');
-  assert.equal(sent.to, 'person@example.com');
-  assert.equal(sent.subject, 'Код подтверждения МяуТап');
-  assert.equal(sent.fromName, 'МяуТап');
-  assert.match(sent.text, /123456/);
-  assert.match(sent.html, /123456/);
-
-  const plain = createMailer(webhookSettings, async () => ({
-    ok: true,
-    status: 200,
-    text: async () => '{"result":"sent"}',
-  }));
-  await plain.sendCode({ to: 'person@example.com', code: '222222', purpose: 'login' });
-
-  const logs = [];
-  const original = console.error;
-  console.error = (...args) => logs.push(args.join(' '));
-  try {
-    await assert.rejects(
-      () => mailer.sendCode({ to: 'bad@example.com', code: '333333', purpose: 'register' }),
-      (err) => err.code === 'MAIL_FAILED',
-    );
-  } finally {
-    console.error = original;
-  }
-  assert.match(logs.join('\n'), /статус 200/);
-  assert.match(logs.join('\n'), /quota/);
-
-  const brevoSettings = mailSettings({
-    BREVO_API_KEY: 'xkeysib-test',
-    BREVO_FROM_NAME: '',
-    SMTP_USER: ' fallback@gmail.com ',
-    SMTP_PASS: 'secret',
-    RESEND_API_KEY: 're_test',
-  });
-  assert.equal(mailChannel(brevoSettings), 'Brevo API');
-  assert.equal(brevoSettings.brevo.fromEmail, 'fallback@gmail.com');
-  assert.equal(brevoSettings.brevo.fromName, 'МяуТап');
-  const brevoCalls = [];
-  const brevo = createMailer(brevoSettings, async (url, init) => {
-    brevoCalls.push({ url, init });
-    return { ok: true, status: 201, text: async () => '{"messageId":"<brevo>"}' };
-  });
-  await brevo.sendCode({ to: 'person@example.com', code: '654321', purpose: 'login' });
-  assert.equal(brevoCalls.length, 1);
-  assert.equal(brevoCalls[0].url, 'https://api.brevo.com/v3/smtp/email');
-  assert.equal(brevoCalls[0].init.headers['api-key'], 'xkeysib-test');
-  const brevoBody = JSON.parse(brevoCalls[0].init.body);
-  assert.deepEqual(brevoBody.sender, { name: 'МяуТап', email: 'fallback@gmail.com' });
-  assert.deepEqual(brevoBody.to, [{ email: 'person@example.com' }]);
-  assert.equal(brevoBody.subject, 'Код для входа в МяуТап');
-  assert.match(brevoBody.textContent, /654321/);
-  assert.match(brevoBody.htmlContent, /654321/);
-
-  const resendOverSmtp = [];
-  let smtpBuilt = 0;
-  const resend = createMailer({
-    apiKey: 're_test',
-    from: 'МяуТап <codes@meowtap.test>',
-    smtp: { user: 'example@gmail.com', pass: 'secret' },
-  }, async (url) => {
-    resendOverSmtp.push(url);
-    return { ok: true, status: 200, json: async () => ({ id: 'email_https' }), text: async () => '' };
-  }, () => {
-    smtpBuilt += 1;
-    throw new Error('SMTP не должен вызываться, пока задан Resend');
-  });
-  await resend.sendCode({ to: 'person@example.com', code: '111111', purpose: 'register' });
-  assert.deepEqual(resendOverSmtp, ['https://api.resend.com/emails']);
-  assert.equal(smtpBuilt, 0);
-  assert.equal(mailChannel({ apiKey: 're_test', smtp: { user: 'a@gmail.com', pass: 'secret' } }), 'Resend API');
-
-  const server = http.createServer((req, res) => {
-    const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString();
-      if (req.url === '/exec') {
-        res.writeHead(302, { Location: '/done' });
-        res.end();
-        return;
-      }
-      let payload = {};
-      try { payload = JSON.parse(raw); } catch { payload = {}; }
-      const delivered = req.method === 'POST' && payload.secret === 's' && String(payload.text || '').includes('123456');
-      res.writeHead(delivered ? 200 : 400, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(delivered ? { ok: true } : { error: 'missing body', method: req.method }));
-    });
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  try {
-    const port = server.address().port;
-    const redirected = createMailer({
-      webhook: { url: `http://127.0.0.1:${port}/exec`, secret: 's', fromName: 'МяуТап' },
-      apiKey: 're_should_not_run',
-      smtp: { user: 'example@gmail.com', pass: 'secret' },
-    });
-    await redirected.sendCode({ to: 'person@example.com', code: '123456', purpose: 'register' });
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
-});
-
-test('registration checks email and nickname before sending a code', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-steps-'));
-  const mailer = testMailer();
-  const { app } = await createApp({ config: diskConfig(dir, { uploadKey: '' }), mailer });
-  const server = await listen(app);
-  try {
-    await registerAccount(server.base, mailer, {
-      nickname: 'Маша',
-      email: 'masha@example.com',
-    });
-    const before = mailer.messages.length;
-
-    const dupEmail = await fetch(`${server.base}/api/auth/email-code`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        email: 'masha@example.com',
-        nickname: 'Другой',
-        password: 'night-cat',
-        purpose: 'register',
-      }),
-    });
-    const dupEmailBody = await dupEmail.json();
-    assert.equal(dupEmail.status, 409, JSON.stringify(dupEmailBody));
-    assert.match(dupEmailBody.error, /почт/);
-    assert.equal(mailer.messages.length, before);
-
-    const dupNick = await fetch(`${server.base}/api/auth/email-code`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        email: 'new@example.com',
-        nickname: 'маша',
-        password: 'night-cat',
-        purpose: 'register',
-      }),
-    });
-    const dupNickBody = await dupNick.json();
-    assert.equal(dupNick.status, 409, JSON.stringify(dupNickBody));
-    assert.match(dupNickBody.error, /ник/);
-    assert.equal(mailer.messages.length, before);
-
-    const badPassword = await fetch(`${server.base}/api/auth/email-code`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        email: 'new@example.com',
-        nickname: 'Новый',
-        password: 'short',
-        purpose: 'register',
-      }),
-    });
-    const badPasswordBody = await badPassword.json();
-    assert.equal(badPassword.status, 400, JSON.stringify(badPasswordBody));
-    assert.match(badPasswordBody.error, /Пароль/);
-    assert.equal(mailer.messages.length, before);
-
-    const asked = await fetch(`${server.base}/api/auth/email-code`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        email: 'new@example.com',
-        nickname: 'Новый',
-        password: 'night-cat',
-        purpose: 'register',
-      }),
-    });
-    const askedBody = await asked.json();
-    assert.equal(asked.status, 200, JSON.stringify(askedBody));
-    assert.equal(askedBody.ok, true);
-    assert.equal(mailer.messages.length, before + 1);
-    assert.equal(mailer.messages.at(-1).to, 'new@example.com');
-    assert.match(mailer.messages.at(-1).code, /^\d{6}$/);
-
-    const created = await fetch(`${server.base}/api/auth/register`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        nickname: 'Новый',
-        password: 'night-cat',
-        email: 'new@example.com',
-        code: mailer.messages.at(-1).code,
-      }),
-    });
-    const createdBody = await created.json();
-    assert.equal(created.status, 201, JSON.stringify(createdBody));
-    assert.equal(createdBody.account.nickname, 'Новый');
-    assert.equal(createdBody.account.email, 'new@example.com');
-    assert.match(createdBody.token, /^[a-f0-9]{64}$/i);
-    const me = await fetch(`${server.base}/api/me`, {
-      headers: { authorization: `Bearer ${createdBody.token}` },
-    });
-    assert.equal(me.status, 200);
   } finally {
     await server.close();
   }
 });
+
+test('Google OAuth start, callback, desktop poll and missing env', async () => {
+  const bareDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-nogoogle-'));
+  const bareConfig = loadConfig({
+    STORAGE_BACKEND: 'disk',
+    DATA_DIR: bareDir,
+    UPLOAD_KEY: '',
+    GOOGLE_CLIENT_ID: '',
+    GOOGLE_CLIENT_SECRET: '',
+  });
+  const bare = await createApp({ config: bareConfig });
+  const bareServer = await listen(bare.app);
+  try {
+    const state = `${randomUUID().replace(/-/g, '')}${randomUUID().replace(/-/g, '')}`;
+    const json = await fetch(`${bareServer.base}/api/auth/google/start?mode=desktop&state=${state}`, {
+      headers: { accept: 'application/json' },
+      redirect: 'manual',
+    });
+    const jsonBody = await json.json();
+    assert.equal(json.status, 503, JSON.stringify(jsonBody));
+    assert.equal(jsonBody.error, missingGoogleMessage());
+    assert.match(jsonBody.error, /GOOGLE_CLIENT_ID/);
+    assert.match(jsonBody.error, /GOOGLE_CLIENT_SECRET/);
+    const html = await fetch(`${bareServer.base}/api/auth/google/start?mode=web&state=${state}`, {
+      headers: { accept: 'text/html' },
+      redirect: 'manual',
+    });
+    const page = await html.text();
+    assert.equal(html.status, 503);
+    assert.match(page, /GOOGLE_CLIENT_ID/);
+    assert.match(page, /МяуТап/);
+    const poll = await fetch(`${bareServer.base}/api/auth/google/poll?state=${state}`);
+    const pollBody = await poll.json();
+    assert.equal(poll.status, 503);
+    assert.equal(pollBody.error, missingGoogleMessage());
+  } finally {
+    await bareServer.close();
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-google-'));
+  const google = googleDouble();
+  const config = diskConfig(dir, {
+    uploadKey: '',
+    google: {
+      clientId: 'test-client.apps.googleusercontent.com',
+      clientSecret: 'test-secret',
+      publicBaseUrl: 'https://videolenta-gvatu.onrender.com',
+    },
+  });
+  const { app } = await createApp({ config, googleFetch: google.fetch });
+  const server = await listen(app);
+  try {
+    const state = `${randomUUID().replace(/-/g, '')}${randomUUID().replace(/-/g, '')}`;
+    const pending = await fetch(`${server.base}/api/auth/google/poll?state=${state}`);
+    assert.equal(pending.status, 404);
+
+    const start = await fetch(`${server.base}/api/auth/google/start?mode=desktop&state=${state}`, {
+      redirect: 'manual',
+    });
+    assert.equal(start.status, 302);
+    const location = new URL(start.headers.get('location'));
+    assert.equal(location.origin, 'https://accounts.google.com');
+    assert.equal(location.pathname, '/o/oauth2/v2/auth');
+    assert.equal(location.searchParams.get('client_id'), 'test-client.apps.googleusercontent.com');
+    assert.equal(location.searchParams.get('redirect_uri'), 'https://videolenta-gvatu.onrender.com/api/auth/google/callback');
+    assert.equal(location.searchParams.get('response_type'), 'code');
+    assert.equal(location.searchParams.get('state'), state);
+    assert.match(location.searchParams.get('scope'), /openid/);
+
+    const waiting = await fetch(`${server.base}/api/auth/google/poll?state=${state}`);
+    const waitingBody = await waiting.json();
+    assert.equal(waiting.status, 200);
+    assert.equal(waitingBody.status, 'pending');
+
+    google.add({
+      sub: 'google-cat',
+      email: 'cat@example.com',
+      name: 'Барсик',
+      picture: 'https://lh3.googleusercontent.com/a/barsik',
+    });
+    const callback = await fetch(`${server.base}/api/auth/google/callback?code=google-cat&state=${state}`, {
+      headers: { accept: 'text/html' },
+    });
+    const html = await callback.text();
+    assert.equal(callback.status, 200, html);
+    assert.match(html, new RegExp(DESKTOP_SUCCESS.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(html, /МяуТап/);
+    assert.doesNotMatch(html, /Videolenta/i);
+
+    const ready = await fetch(`${server.base}/api/auth/google/poll?state=${state}`);
+    const readyBody = await ready.json();
+    assert.equal(ready.status, 200, JSON.stringify(readyBody));
+    assert.equal(readyBody.status, 'ready');
+    assert.equal(readyBody.account.nickname, 'Барсик');
+    assert.equal(readyBody.account.email, 'cat@example.com');
+    assert.equal(readyBody.account.displayName, 'Барсик');
+    const me = await fetch(`${server.base}/api/me`, {
+      headers: { authorization: `Bearer ${readyBody.token}` },
+    });
+    const meBody = await me.json();
+    assert.equal(me.status, 200, JSON.stringify(meBody));
+    assert.equal(meBody.profile.displayName, 'Барсик');
+    assert.equal(meBody.profile.avatarUrl, 'https://lh3.googleusercontent.com/a/barsik');
+
+    const spent = await fetch(`${server.base}/api/auth/google/poll?state=${state}`);
+    const spentBody = await spent.json();
+    assert.equal(spent.status, 404, JSON.stringify(spentBody));
+
+    const webState = `${randomUUID().replace(/-/g, '')}${randomUUID().replace(/-/g, '')}`;
+    const webStart = await fetch(`${server.base}/api/auth/google/start?mode=web&state=${webState}`, {
+      redirect: 'manual',
+    });
+    assert.equal(webStart.status, 302);
+    google.add({
+      sub: 'google-web',
+      email: 'web@example.com',
+      name: 'Веб',
+      picture: '',
+    });
+    const webCallback = await fetch(`${server.base}/api/auth/google/callback?code=google-web&state=${webState}`, {
+      redirect: 'manual',
+    });
+    assert.equal(webCallback.status, 302);
+    const done = webCallback.headers.get('location');
+    assert.match(done, /^https:\/\/videolenta-gvatu\.onrender\.com\/auth\/complete#/);
+    const hash = new URL(done).hash.slice(1);
+    const params = new URLSearchParams(hash);
+    assert.match(params.get('token'), /^[a-f0-9]{64}$/i);
+    assert.equal(params.get('state'), webState);
+    const complete = await fetch(`${server.base}/auth/complete`);
+    const completeHtml = await complete.text();
+    assert.equal(complete.status, 200);
+    assert.match(completeHtml, /Вход в МяуТап выполнен/);
+
+    const bad = await fetch(`${server.base}/api/auth/google/start?mode=desktop&state=short`, {
+      headers: { accept: 'application/json' },
+      redirect: 'manual',
+    });
+    const badBody = await bad.json();
+    assert.equal(bad.status, 400, JSON.stringify(badBody));
+    assert.match(badBody.error, /Войти через Google/);
+  } finally {
+    await server.close();
+  }
+});
+

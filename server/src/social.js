@@ -1,32 +1,17 @@
-import { createHash, randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { cleanText } from './util.js';
 import { nickKey } from './meta.js';
+import { safeHttpsUrl } from './google.js';
 
 const ACCOUNTS_KEY = 'meta/accounts.json';
 const SESSIONS_KEY = 'meta/sessions.json';
 const COMMENTS_KEY = 'meta/comments.json';
 const SHARES_KEY = 'meta/shares.json';
 const FOLLOWS_KEY = 'meta/follows.json';
-const CODES_KEY = 'meta/email-codes.json';
-const CODE_TTL_MS = 10 * 60 * 1000;
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-export function normalizeEmail(value) {
-  const email = String(value || '').trim().toLowerCase();
-  if (!email || email.length > 254 || !EMAIL_RE.test(email)) return '';
-  return email;
-}
-
-function hashCode(email, purpose, code) {
-  return createHash('sha256').update(`${email}\n${purpose}\n${String(code || '').trim()}`).digest('hex');
-}
 
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 const NICK_RE = /^[\p{L}\p{N}._ -]{2,40}$/u;
-
-const DUMMY_SALT = Buffer.alloc(16, 9);
-const DUMMY_HASH = scryptSync('meowtap-placeholder-password', DUMMY_SALT, 32);
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function createMutex() {
   let tail = Promise.resolve();
@@ -43,6 +28,23 @@ function fail(code, message) {
   return err;
 }
 
+export function normalizeEmail(value) {
+  const email = String(value || '').trim().toLowerCase();
+  if (!email || email.length > 254 || !EMAIL_RE.test(email)) return '';
+  return email;
+}
+
+export function normalizePreferences(value) {
+  const source = value && typeof value === 'object' ? value : {};
+  const volume = Number(source.volume);
+  return {
+    autoplay: source.autoplay !== false,
+    startMuted: Boolean(source.startMuted),
+    loop: source.loop !== false,
+    volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1,
+  };
+}
+
 function publicAccount(account) {
   const premium = account.plan === 'premium';
   return {
@@ -51,16 +53,12 @@ function publicAccount(account) {
     plan: premium ? 'premium' : 'free',
     premium,
     email: account.email || '',
+    displayName: account.displayName || account.nickname,
+    picture: safeHttpsUrl(account.picture || ''),
+    google: Boolean(account.googleSub),
+    preferences: normalizePreferences(account.preferences),
     createdAt: account.createdAt,
   };
-}
-
-function passwordMatches(account, password) {
-  const salt = account ? Buffer.from(account.salt, 'hex') : DUMMY_SALT;
-  const expected = account ? Buffer.from(account.hash, 'hex') : DUMMY_HASH;
-  const actual = scryptSync(String(password), salt, 32);
-  const same = actual.length === expected.length && timingSafeEqual(actual, expected);
-  return Boolean(account) && same;
 }
 
 export function validateNick(value) {
@@ -71,12 +69,24 @@ export function validateNick(value) {
   return { nickname: nick };
 }
 
-export function validatePassword(password) {
-  if (typeof password !== 'string' || password.length < 8 || password.length > 72) {
-    return 'Пароль должен быть от 8 до 72 символов';
-  }
-  if (/[\u0000-\u001F\u007F]/.test(password)) return 'Пароль содержит недопустимые символы';
-  return '';
+export function nickFromIdentity({ name, email, sub }) {
+  const tryOne = (value) => {
+    const nick = validateNick(value);
+    return nick.nickname || '';
+  };
+  const direct = tryOne(name);
+  if (direct) return direct;
+  const local = String(email || '').split('@')[0];
+  const fromEmail = tryOne(local);
+  if (fromEmail) return fromEmail;
+  const compact = String(name || local || '')
+    .replace(/[^\p{L}\p{N}._ -]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleaned = tryOne(compact);
+  if (cleaned) return cleaned;
+  const tail = String(sub || '').replace(/[^a-z0-9]/gi, '').slice(0, 8).toLowerCase();
+  return tryOne(`cat${tail || 'meow'}`) || 'catmeow';
 }
 
 export function createSocial(storage, meta) {
@@ -153,6 +163,23 @@ export function createSocial(storage, meta) {
     return match ? match[1] : '';
   }
 
+  async function nicknameTaken(nickname, exceptId) {
+    const account = await accountByNick(nickname);
+    if (account && account.id !== exceptId) return true;
+    const profile = await meta.profileByNickname(nickname);
+    return Boolean(profile && profile.id !== exceptId);
+  }
+
+  async function uniqueNickname(base, exceptId) {
+    let nick = base;
+    for (let n = 2; n < 80; n += 1) {
+      if (!(await nicknameTaken(nick, exceptId))) return nick;
+      const suffix = ` ${n}`;
+      nick = `${base.slice(0, Math.max(2, 40 - suffix.length))}${suffix}`.trim();
+    }
+    return `${base.slice(0, 20)} ${randomBytes(2).toString('hex')}`;
+  }
+
   return {
     accountById: async (id) => {
       const account = await accountById(id);
@@ -163,103 +190,94 @@ export function createSocial(storage, meta) {
       return accountFromToken(bearer(req));
     },
 
-    async emailTaken(email) {
-      const list = await accounts();
-      return list.some((account) => account.email === email);
-    },
-
     async nickTaken(nickname) {
-      if (await accountByNick(nickname)) return true;
-      return Boolean(await meta.profileByNickname(nickname));
+      return nicknameTaken(nickname, '');
     },
 
-    async accountByEmail(email) {
-      const list = await accounts();
-      const found = list.find((account) => account.email === email);
-      return found ? publicAccount(found) : null;
-    },
-
-    issueEmailCode({ email, purpose, ttlMs = CODE_TTL_MS }) {
-      const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-      const expiresAt = new Date(Date.now() + ttlMs).toISOString();
-      const row = {
-        email,
-        purpose,
-        codeHash: hashCode(email, purpose, code),
-        expiresAt,
-        attempts: 0,
-      };
-      return lock(() => writeList(CODES_KEY, 'codes', (list) => {
-        const rest = list.filter((item) => !(item.email === email && item.purpose === purpose));
-        rest.push(row);
-        return { list: rest, value: { code, expiresAt } };
-      }));
-    },
-
-    verifyEmailCode({ email, purpose, code }) {
-      return lock(() => writeList(CODES_KEY, 'codes', (list) => {
-        const now = Date.now();
-        const expired = list.some((item) => item.email === email && item.purpose === purpose && Date.parse(item.expiresAt) <= now);
-        const live = list.filter((item) => Date.parse(item.expiresAt) > now);
-        const row = live.find((item) => item.email === email && item.purpose === purpose);
-        if (!row) {
-          const err = fail(expired ? 'CODE_EXPIRED' : 'CODE_INVALID', expired
-            ? 'Срок кода истёк. Запросите новый.'
-            : 'Неверный код');
-          return { list: live, value: err };
-        }
-        row.attempts += 1;
-        const given = Buffer.from(hashCode(email, purpose, code), 'hex');
-        const expected = Buffer.from(row.codeHash, 'hex');
-        const matches = given.length === expected.length && timingSafeEqual(given, expected);
-        if (!matches || row.attempts > 5) {
-          const next = row.attempts > 5 ? live.filter((item) => item !== row) : live;
-          return { list: next, value: fail('CODE_INVALID', 'Неверный код') };
-        }
-        return { list: live.filter((item) => item !== row), value: null };
-      })).then((result) => {
-        if (result) throw result;
-      });
-    },
-
-    async register({ nickname, password, email }) {
-      const nick = validateNick(nickname);
-      if (nick.error) throw fail('BAD_INPUT', nick.error);
-      const passwordError = validatePassword(password);
-      if (passwordError) throw fail('BAD_INPUT', passwordError);
+    async loginWithGoogle({ sub, email, name, picture }) {
+      const googleSub = String(sub || '').trim();
+      if (!googleSub || googleSub.length > 255) throw fail('BAD_INPUT', 'Google не прислал идентификатор аккаунта.');
       const cleanEmail = normalizeEmail(email);
-      if (!cleanEmail) throw fail('BAD_INPUT', 'Укажите корректную почту');
+      const displayName = cleanText(name, 60);
+      const photo = safeHttpsUrl(picture);
       return lock(async () => {
-        if (await accountByNick(nick.nickname)) throw fail('NICK_TAKEN', 'Этот ник уже занят');
-        if (await meta.profileByNickname(nick.nickname)) throw fail('NICK_TAKEN', 'Этот ник уже занят');
         const people = await accounts();
-        if (people.some((account) => account.email === cleanEmail)) {
-          throw fail('EMAIL_TAKEN', 'Эта почта уже зарегистрирована');
+        let existing = people.find((account) => account.googleSub === googleSub) || null;
+        if (!existing && cleanEmail) {
+          const byEmail = people.find((account) => account.email === cleanEmail) || null;
+          if (byEmail && (!byEmail.googleSub || byEmail.googleSub === googleSub)) existing = byEmail;
         }
+        if (existing) {
+          const saved = await writeList(ACCOUNTS_KEY, 'accounts', (list) => {
+            const account = list.find((item) => item.id === existing.id);
+            if (!account) return { abort: true, value: null };
+            account.googleSub = googleSub;
+            if (cleanEmail) account.email = cleanEmail;
+            if (displayName) account.displayName = displayName;
+            if (photo) account.picture = photo;
+            account.preferences = normalizePreferences(account.preferences);
+            return { list, value: account };
+          });
+          const profile = await meta.getProfile(saved.id);
+          if (profile) {
+            await meta.upsertProfile({
+              id: saved.id,
+              nickname: profile.nickname,
+              displayName: profile.displayName || saved.displayName || profile.nickname,
+              bio: profile.bio || '',
+              avatarExt: profile.avatarExt,
+              pictureUrl: profile.avatarExt ? (profile.pictureUrl || photo) : (photo || profile.pictureUrl || ''),
+              banner: profile.banner || '#ff5a36',
+            });
+          } else {
+            await meta.upsertProfile({
+              id: saved.id,
+              nickname: saved.nickname,
+              displayName: saved.displayName || saved.nickname,
+              bio: '',
+              avatarExt: null,
+              pictureUrl: photo,
+              banner: '#ff5a36',
+            });
+          }
+          const token = await issueSession(saved.id);
+          return { token, account: publicAccount(saved), created: false };
+        }
+
+        const baseNick = nickFromIdentity({ name: displayName, email: cleanEmail, sub: googleSub });
+        const nickname = await uniqueNickname(baseNick, '');
         const id = randomUUID();
-        const salt = randomBytes(16);
-        const hash = scryptSync(password, salt, 32);
         const account = {
           id,
-          nickname: nick.nickname,
+          nickname,
           email: cleanEmail,
-          salt: salt.toString('hex'),
-          hash: hash.toString('hex'),
+          googleSub,
+          displayName: displayName || nickname,
+          picture: photo,
           plan: 'free',
+          preferences: normalizePreferences({}),
           createdAt: new Date().toISOString(),
         };
         await writeList(ACCOUNTS_KEY, 'accounts', (list) => {
-          if (list.some((item) => nickKey(item.nickname) === nickKey(nick.nickname))) {
-            throw fail('NICK_TAKEN', 'Этот ник уже занят');
+          if (list.some((item) => item.googleSub === googleSub)) {
+            throw fail('AUTH', 'Этот аккаунт Google уже входит. Попробуйте ещё раз.');
           }
-          if (list.some((item) => item.email === cleanEmail)) {
-            throw fail('EMAIL_TAKEN', 'Эта почта уже зарегистрирована');
+          if (list.some((item) => nickKey(item.nickname) === nickKey(nickname))) {
+            throw fail('NICK_TAKEN', 'Этот ник уже занят');
           }
           list.push(account);
           return { list, value: account };
         });
         try {
-          await meta.upsertProfile({ id, nickname: nick.nickname, bio: '', avatarExt: null });
+          await meta.upsertProfile({
+            id,
+            nickname,
+            displayName: account.displayName,
+            bio: '',
+            avatarExt: null,
+            pictureUrl: photo,
+            banner: '#ff5a36',
+          });
         } catch (err) {
           await writeList(ACCOUNTS_KEY, 'accounts', (list) => ({
             list: list.filter((item) => item.id !== id),
@@ -268,28 +286,7 @@ export function createSocial(storage, meta) {
           throw err;
         }
         const token = await issueSession(id);
-        return { token, account: publicAccount(account) };
-      });
-    },
-
-    async login({ nickname, password }) {
-      const nick = cleanText(nickname, 40);
-      const passwordError = validatePassword(password);
-      if (!nick || passwordError) throw fail('AUTH', 'Неверный ник или пароль');
-      return lock(async () => {
-        const account = await accountByNick(nick);
-        if (!passwordMatches(account, password)) throw fail('AUTH', 'Неверный ник или пароль');
-        const token = await issueSession(account.id);
-        return { token, account: publicAccount(account) };
-      });
-    },
-
-    async loginWithCode({ email }) {
-      return lock(async () => {
-        const account = (await accounts()).find((item) => item.email === email);
-        if (!account) throw fail('AUTH', 'Неверный код');
-        const token = await issueSession(account.id);
-        return { token, account: publicAccount(account) };
+        return { token, account: publicAccount(account), created: true };
       });
     },
 
@@ -312,10 +309,26 @@ export function createSocial(storage, meta) {
       }));
     },
 
-    nickTakenByOtherAccount: async (id, nickname) => {
-      const other = await accountByNick(nickname);
-      return Boolean(other && other.id !== id);
+    setPreferences(accountId, prefs) {
+      return lock(() => writeList(ACCOUNTS_KEY, 'accounts', (list) => {
+        const account = list.find((item) => item.id === accountId);
+        if (!account) return { abort: true, value: null };
+        const prev = normalizePreferences(account.preferences);
+        const next = { ...prev };
+        if (prefs && Object.prototype.hasOwnProperty.call(prefs, 'autoplay')) next.autoplay = Boolean(prefs.autoplay);
+        if (prefs && Object.prototype.hasOwnProperty.call(prefs, 'startMuted')) next.startMuted = Boolean(prefs.startMuted);
+        if (prefs && Object.prototype.hasOwnProperty.call(prefs, 'loop')) next.loop = prefs.loop !== false;
+        if (prefs && Object.prototype.hasOwnProperty.call(prefs, 'volume')) {
+          const volume = Number(prefs.volume);
+          if (!Number.isFinite(volume)) throw fail('BAD_INPUT', 'Громкость должна быть от 0 до 1');
+          next.volume = Math.min(1, Math.max(0, volume));
+        }
+        account.preferences = normalizePreferences(next);
+        return { list, value: publicAccount(account) };
+      }));
     },
+
+    nickTakenByOtherAccount: async (id, nickname) => nicknameTaken(nickname, id),
 
     syncNickname(id, nickname) {
       return lock(() => writeList(ACCOUNTS_KEY, 'accounts', (list) => {
