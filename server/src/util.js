@@ -25,6 +25,13 @@ export function videoExt(filename) {
   return { ext, mime };
 }
 
+export function sniffGif(buf) {
+  if (!buf || buf.length < 6) return null;
+  const head = buf.toString('ascii', 0, 6);
+  if (head !== 'GIF87a' && head !== 'GIF89a') return null;
+  return { ext: 'gif', mime: 'image/gif' };
+}
+
 export function sniffImage(buf) {
   if (!buf || buf.length < 12) return null;
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {

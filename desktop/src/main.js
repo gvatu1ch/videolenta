@@ -22,7 +22,15 @@ const defaults = {
   nickname: '',
   uploadKey: '',
   muted: false,
+  authToken: '',
+  guest: false,
 };
+
+function cleanToken(value, fallback) {
+  if (value === '') return '';
+  if (typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value)) return value;
+  return fallback;
+}
 
 function settingsFile() {
   return path.join(app.getPath('userData'), 'settings.json');
@@ -46,6 +54,8 @@ function readSettings() {
     nickname: typeof parsed.nickname === 'string' ? parsed.nickname.slice(0, 40) : '',
     uploadKey: typeof parsed.uploadKey === 'string' ? parsed.uploadKey.slice(0, 200) : '',
     muted: Boolean(parsed.muted),
+    authToken: cleanToken(parsed.authToken, ''),
+    guest: Boolean(parsed.guest),
     deviceId,
   };
   const savedUrl = typeof parsed.serverUrl === 'string' ? parsed.serverUrl.trim().replace(/\/+$/, '') : '';
@@ -67,8 +77,8 @@ function createWindow() {
     height: 840,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: '#110e0c',
-    title: 'Видеолента',
+    backgroundColor: '#000000',
+    title: 'МяуТап',
     autoHideMenuBar: true,
     show: false,
     icon: path.join(__dirname, '../assets/icon.png'),
@@ -106,6 +116,8 @@ ipcMain.handle('settings:set', (_event, incoming) => {
     nickname: String(incoming?.nickname ?? current.nickname).trim().slice(0, 40),
     uploadKey: String(incoming?.uploadKey ?? current.uploadKey).trim().slice(0, 200),
     muted: typeof incoming?.muted === 'boolean' ? incoming.muted : current.muted,
+    authToken: cleanToken(incoming?.authToken, current.authToken),
+    guest: typeof incoming?.guest === 'boolean' ? incoming.guest : current.guest,
     deviceId: current.deviceId,
   };
   writeSettings(next);
