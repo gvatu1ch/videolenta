@@ -14,35 +14,43 @@
 </head>
 <body>
   <div id="auth-gate" class="auth-gate" hidden>
-    <form id="auth-form" class="glass auth-card">
+    <form id="auth-form" class="glass auth-card" novalidate>
       <img class="auth-logo" src="paw.png" alt="" />
       <h1>МяуТап</h1>
       <div class="auth-tabs" role="tablist">
         <button id="tab-login" class="mode-btn active" type="button">Вход</button>
         <button id="tab-register" class="mode-btn" type="button">Регистрация</button>
       </div>
+      <label class="field">
+        <span>Ник</span>
+        <input id="auth-nick" type="text" maxlength="40" autocomplete="username" placeholder="Например, Маша" />
+      </label>
       <label class="field" id="auth-email-field" hidden>
         <span>Почта</span>
         <input id="auth-email" type="email" maxlength="254" autocomplete="email" placeholder="name@example.com" />
       </label>
       <label class="field">
-        <span>Ник</span>
-        <input id="auth-nick" type="text" maxlength="40" required autocomplete="username" placeholder="Например, Маша" />
-      </label>
-      <label class="field">
         <span>Пароль</span>
-        <input id="auth-pass" type="password" minlength="8" maxlength="72" required autocomplete="current-password" placeholder="Не короче 8 символов" />
+        <input id="auth-pass" type="password" maxlength="72" autocomplete="current-password" placeholder="Не короче 8 символов" />
       </label>
-      <label class="field" id="auth-code-field" hidden>
-        <span>Код из письма</span>
-        <input id="auth-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 цифр" />
-      </label>
-      <p id="auth-note" class="hint" hidden>Код действует 10 минут. Письмо приходит один раз на указанную почту.</p>
       <p id="auth-error" class="form-error" hidden></p>
-      <button id="auth-code-btn" class="btn ghost" type="button" hidden>Получить код</button>
       <button id="auth-submit" class="btn primary" type="submit">Войти</button>
       <button id="auth-guest" class="btn ghost" type="button">Смотреть ленту без аккаунта</button>
       <a id="privacy-link" href="/privacy-policy" target="_blank" rel="noreferrer">Политика конфиденциальности</a>
+    </form>
+    <form id="auth-code-screen" class="glass auth-card" hidden novalidate>
+      <img class="auth-logo" src="paw.png" alt="" />
+      <h1>МяуТап</h1>
+      <p id="auth-code-sent" class="auth-sent">Код отправлен на почту</p>
+      <label class="field">
+        <span>Код из письма</span>
+        <input id="auth-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 цифр" aria-label="Код из 6 цифр" />
+      </label>
+      <p id="auth-code-error" class="form-error" hidden></p>
+      <button id="auth-confirm" class="btn primary" type="submit">Подтвердить и создать аккаунт</button>
+      <button id="auth-resend" class="btn ghost" type="button">Отправить код ещё раз</button>
+      <button id="auth-back" class="btn ghost" type="button">Назад</button>
+      <a id="privacy-link-code" href="/privacy-policy" target="_blank" rel="noreferrer">Политика конфиденциальности</a>
     </form>
   </div>
   <div id="shell" class="app">

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import nodemailer from 'nodemailer';
 
 const RESEND_URL = 'https://api.resend.com/emails';
+const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
 const DEFAULT_FROM = 'МяуТап <onboarding@resend.dev>';
 const DEFAULT_SMTP_HOST = 'smtp.gmail.com';
 const DEFAULT_FROM_NAME = 'МяуТап';
@@ -24,8 +25,20 @@ export function mailSettings(env = process.env) {
   let from = DEFAULT_FROM;
   if (rawFrom.includes('<') && rawFrom.includes('>')) from = rawFrom;
   else if (rawFrom) from = `МяуТап <${rawFrom}>`;
+  const smtp = smtpFromEnv(env);
+  const brevoFrom = String(env.BREVO_FROM_EMAIL ?? '').trim() || smtp.user;
   return {
-    smtp: smtpFromEnv(env),
+    webhook: {
+      url: String(env.MAIL_WEBHOOK_URL ?? '').trim(),
+      secret: String(env.MAIL_WEBHOOK_SECRET ?? '').trim(),
+      fromName: String(env.MAIL_FROM_NAME ?? '').trim() || DEFAULT_FROM_NAME,
+    },
+    brevo: {
+      apiKey: String(env.BREVO_API_KEY ?? '').trim(),
+      fromEmail: brevoFrom,
+      fromName: String(env.BREVO_FROM_NAME ?? '').trim() || DEFAULT_FROM_NAME,
+    },
+    smtp,
     apiKey: String(env.RESEND_API_KEY ?? '').trim(),
     from,
     codeTtlMs: Math.max(0, Number(env.EMAIL_CODE_TTL_MS || 10 * 60 * 1000) || 0),
@@ -43,6 +56,34 @@ function normalizeSmtp(smtp = {}) {
   };
 }
 
+function webhookOf(settings) {
+  const webhook = settings?.webhook || {};
+  return {
+    url: String(webhook.url || '').trim(),
+    secret: String(webhook.secret || ''),
+    fromName: String(webhook.fromName || '').trim() || DEFAULT_FROM_NAME,
+  };
+}
+
+function brevoOf(settings) {
+  const brevo = settings?.brevo || {};
+  const smtp = normalizeSmtp(settings?.smtp);
+  return {
+    apiKey: String(brevo.apiKey || '').trim(),
+    fromEmail: String(brevo.fromEmail || '').trim() || smtp.user,
+    fromName: String(brevo.fromName || '').trim() || DEFAULT_FROM_NAME,
+  };
+}
+
+function webhookReady(settings) {
+  return Boolean(webhookOf(settings).url);
+}
+
+function brevoReady(settings) {
+  const brevo = brevoOf(settings);
+  return Boolean(brevo.apiKey && brevo.fromEmail);
+}
+
 export function smtpReady(settings) {
   const smtp = normalizeSmtp(settings?.smtp);
   return Boolean(smtp.user && smtp.pass);
@@ -53,30 +94,35 @@ function resendReady(settings) {
 }
 
 export function mailConfigured(settings) {
-  return smtpReady(settings) || resendReady(settings);
+  return webhookReady(settings) || brevoReady(settings) || resendReady(settings) || smtpReady(settings);
 }
 
 export function mailChannel(settings) {
+  if (webhookReady(settings)) return 'HTTPS Webhook';
+  if (brevoReady(settings)) return 'Brevo API';
+  if (resendReady(settings)) return 'Resend API';
   if (smtpReady(settings)) return 'Gmail SMTP';
-  if (resendReady(settings)) return 'Resend';
   return 'не настроена';
 }
 
 export function mailWarnings(settings) {
-  const user = Boolean(normalizeSmtp(settings?.smtp).user);
-  const pass = Boolean(normalizeSmtp(settings?.smtp).pass);
-  if (smtpReady(settings)) return [];
-  if (resendReady(settings)) {
-    if (user || pass) {
-      return ['SMTP задан неполностью: нужны SMTP_USER и SMTP_PASS. Письма пойдут через Resend.'];
-    }
-    return [];
+  const active = mailChannel(settings);
+  const smtp = normalizeSmtp(settings?.smtp);
+  const user = Boolean(smtp.user);
+  const pass = Boolean(smtp.pass);
+  if (active === 'не настроена') {
+    const missing = [];
+    if (!user) missing.push('SMTP_USER');
+    if (!pass) missing.push('SMTP_PASS');
+    missing.push('RESEND_API_KEY');
+    if (!webhookReady(settings)) missing.push('MAIL_WEBHOOK_URL');
+    if (!brevoReady(settings)) missing.push('BREVO_API_KEY');
+    return [`Почта не настроена. Не хватает: ${missing.join(', ')}`];
   }
-  const missing = [];
-  if (!user) missing.push('SMTP_USER');
-  if (!pass) missing.push('SMTP_PASS');
-  missing.push('RESEND_API_KEY');
-  return [`Почта не настроена. Не хватает: ${missing.join(', ')}`];
+  if (active !== 'Gmail SMTP' && (user || pass) && !(user && pass)) {
+    return [`SMTP задан неполностью: нужны SMTP_USER и SMTP_PASS. Письма пойдут через ${active}.`];
+  }
+  return [];
 }
 
 function wait(ms) {
@@ -121,6 +167,154 @@ function failedError() {
   const err = new Error('Не удалось отправить письмо с кодом. Проверьте адрес и попробуйте ещё раз.');
   err.code = 'MAIL_FAILED';
   return err;
+}
+
+function locationOf(response) {
+  const headers = response?.headers;
+  if (!headers) return '';
+  if (typeof headers.get === 'function') return headers.get('location') || headers.get('Location') || '';
+  return headers.location || headers.Location || '';
+}
+
+async function drain(response) {
+  try {
+    if (response?.body && typeof response.body.cancel === 'function') {
+      await response.body.cancel();
+      return;
+    }
+    if (typeof response?.arrayBuffer === 'function') await response.arrayBuffer();
+  } catch {
+    /* тело редиректа можно не читать */
+  }
+}
+
+// Node's fetch rewrites a 302 POST into GET and drops the body. Google Apps
+// Script /exec answers with that redirect before doPost runs, so the JSON
+// would never arrive. Ask for redirect:"follow", read a 3xx if the runtime
+// returns one, and POST the same JSON again.
+function fetchKeepingPost(fetchImpl) {
+  if (fetchImpl !== fetch) return fetchImpl;
+  return async (url, init) => {
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (method === 'POST' && init?.redirect === 'follow') {
+      return fetchImpl(url, { ...init, redirect: 'manual' });
+    }
+    return fetchImpl(url, init);
+  };
+}
+
+async function postJsonFollow(fetchImpl, url, payload) {
+  const body = JSON.stringify(payload);
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  let current = url;
+  let response;
+  for (let hop = 0; hop < 5; hop += 1) {
+    response = await fetchImpl(current, {
+      method: 'POST',
+      redirect: 'follow',
+      headers,
+      body,
+    });
+    const status = Number(response?.status) || 0;
+    if (status < 300 || status >= 400) return response;
+    const location = locationOf(response);
+    if (!location) return response;
+    await drain(response);
+    current = new URL(location, current).href;
+  }
+  return response;
+}
+
+function httpOk(response) {
+  const status = Number(response?.status) || 0;
+  return response?.ok === true || (status >= 200 && status < 300);
+}
+
+async function responseText(response) {
+  if (typeof response?.text === 'function') return response.text().catch(() => '');
+  return '';
+}
+
+function webhookAccepted(bodyText) {
+  const raw = String(bodyText || '').trim();
+  if (!raw) return true;
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  if (data.ok === true) return true;
+  if (data.error) return false;
+  if (data.ok === false) return false;
+  return true;
+}
+
+async function sendViaWebhook(settings, fetchImpl, { to, subject, text, html }) {
+  const webhook = webhookOf(settings);
+  const payload = {
+    secret: webhook.secret,
+    to,
+    subject,
+    text,
+    html,
+    fromName: webhook.fromName,
+  };
+  let response;
+  try {
+    response = await postJsonFollow(fetchImpl, webhook.url, payload);
+  } catch (err) {
+    console.error('Сеть HTTPS Webhook', err?.message || err);
+    throw failedError();
+  }
+  const bodyText = await responseText(response);
+  const status = Number(response?.status) || 0;
+  if (httpOk(response) && webhookAccepted(bodyText)) {
+    console.log('Письмо HTTPS Webhook отправлено');
+    return { ok: true };
+  }
+  console.error(`HTTPS Webhook не принял письмо, статус ${status || 'сеть'}: ${bodyText.slice(0, 400)}`);
+  throw failedError();
+}
+
+async function sendViaBrevo(settings, fetchImpl, { to, subject, text, html }) {
+  const brevo = brevoOf(settings);
+  const payload = {
+    sender: { name: brevo.fromName, email: brevo.fromEmail },
+    to: [{ email: to }],
+    subject,
+    textContent: text,
+    htmlContent: html,
+  };
+  let response;
+  try {
+    response = await fetchImpl(BREVO_URL, {
+      method: 'POST',
+      headers: {
+        'api-key': brevo.apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    console.error('Сеть Brevo', err?.message || err);
+    throw failedError();
+  }
+  const bodyText = await responseText(response);
+  const status = Number(response?.status) || 0;
+  if (httpOk(response)) {
+    let data = {};
+    try { data = bodyText ? JSON.parse(bodyText) : {}; } catch { data = {}; }
+    console.log(`Письмо Brevo отправлено: ${data.messageId || 'без id'}`);
+    return data;
+  }
+  console.error(`Brevo не принял письмо, статус ${status || 'сеть'}: ${bodyText.slice(0, 400)}`);
+  throw failedError();
 }
 
 async function sendViaResend(settings, fetchImpl, { to, code, purpose }) {
@@ -169,41 +363,52 @@ async function sendViaResend(settings, fetchImpl, { to, code, purpose }) {
   throw err;
 }
 
-export function createMailer(settings, fetchImpl = fetch, transportFactory) {
+async function sendViaSmtp(settings, transportFactory, { to, code, purpose }) {
   const smtp = normalizeSmtp(settings?.smtp);
   const factory = transportFactory || ((options) => nodemailer.createTransport(options));
+  const secure = smtp.port === 465;
+  const transport = factory({
+    host: smtp.host,
+    port: smtp.port,
+    secure,
+    requireTLS: smtp.port === 587,
+    auth: { user: smtp.user, pass: smtp.pass },
+  });
+  const from = `${smtp.fromName} <${smtp.user}>`;
+  try {
+    const info = await transport.sendMail({
+      from,
+      to,
+      subject: subjectFor(purpose),
+      text: letterText(code),
+      html: letterHtml(code, purpose),
+    });
+    console.log(`Письмо SMTP отправлено: ${info?.messageId || 'без id'}`);
+    return info;
+  } catch (err) {
+    if (err.code === 'MAIL_FAILED') throw err;
+    console.error('SMTP не отправил письмо:', err?.message || err);
+    throw failedError();
+  }
+}
+
+export function createMailer(settings, fetchImpl = fetch, transportFactory) {
+  const http = fetchKeepingPost(fetchImpl);
   return {
     configured: mailConfigured(settings),
     async sendCode({ to, code, purpose }) {
-      if (smtp.user && smtp.pass) {
-        const secure = smtp.port === 465;
-        const transport = factory({
-          host: smtp.host,
-          port: smtp.port,
-          secure,
-          requireTLS: smtp.port === 587,
-          auth: { user: smtp.user, pass: smtp.pass },
-        });
-        const from = `${smtp.fromName} <${smtp.user}>`;
-        try {
-          const info = await transport.sendMail({
-            from,
-            to,
-            subject: subjectFor(purpose),
-            text: letterText(code),
-            html: letterHtml(code, purpose),
-          });
-          console.log(`Письмо SMTP отправлено: ${info?.messageId || 'без id'}`);
-          return info;
-        } catch (err) {
-          if (err.code === 'MAIL_FAILED') throw err;
-          console.error('SMTP не отправил письмо:', err?.message || err);
-          throw failedError();
-        }
-      }
-      if (resendReady(settings)) {
-        return sendViaResend(settings, fetchImpl, { to, code, purpose });
-      }
+      const letter = {
+        to,
+        code,
+        purpose,
+        subject: subjectFor(purpose),
+        text: letterText(code),
+        html: letterHtml(code, purpose),
+      };
+      if (webhookReady(settings)) return sendViaWebhook(settings, http, letter);
+      if (brevoReady(settings)) return sendViaBrevo(settings, http, letter);
+      if (resendReady(settings)) return sendViaResend(settings, http, letter);
+      if (smtpReady(settings)) return sendViaSmtp(settings, transportFactory, letter);
       for (const line of mailWarnings(settings)) console.error(line);
       throw unconfiguredError();
     },

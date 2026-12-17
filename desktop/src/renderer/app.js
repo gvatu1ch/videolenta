@@ -16,7 +16,7 @@ const state = {
     uploadKey: '',
     muted: false,
     deviceId: '',
-    version: '1.2.6',
+    version: '1.2.7',
     authToken: '',
     guest: false,
   },
@@ -80,7 +80,7 @@ function browserBridge() {
       deviceId: saved.deviceId,
       authToken: /^[a-f0-9]{64}$/i.test(saved.authToken || '') ? saved.authToken : '',
       guest: Boolean(saved.guest),
-      version: '1.2.6',
+      version: '1.2.7',
     };
   }
   return {
@@ -105,7 +105,7 @@ function browserBridge() {
         authToken: token,
         guest: typeof next.guest === 'boolean' ? next.guest : current.guest,
         deviceId: current.deviceId,
-        version: '1.2.6',
+        version: '1.2.7',
       };
       localStorage.setItem(key, JSON.stringify(settings));
       return { ok: true, settings };
@@ -1294,10 +1294,16 @@ function wire() {
   wireDialog($('comment-dialog'));
   wireDialog($('share-dialog'));
   $('auth-form').addEventListener('submit', submitAuth);
+  $('auth-code-screen').addEventListener('submit', confirmRegistration);
   $('tab-login').addEventListener('click', () => showAuth('login'));
   $('tab-register').addEventListener('click', () => showAuth('register'));
   $('auth-guest').addEventListener('click', () => { continueAsGuest(); });
-  $('auth-code-btn').addEventListener('click', () => { requestEmailCode(); });
+  $('auth-resend').addEventListener('click', () => { resendEmailCode(); });
+  $('auth-back').addEventListener('click', () => { backToAccountDetails(); });
+  $('auth-code').addEventListener('input', () => {
+    const digits = $('auth-code').value.replace(/\D/g, '').slice(0, 6);
+    if ($('auth-code').value !== digits) $('auth-code').value = digits;
+  });
   $('premium-btn').addEventListener('click', () => { togglePremium(); });
   $('logout').addEventListener('click', () => { logout(); });
   $('comment-form').addEventListener('submit', sendComment);
@@ -1364,61 +1370,196 @@ function wire() {
   });
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const NICK_RE = /^[\p{L}\p{N}._ -]{2,40}$/u;
+let resendTimer = null;
+let resendLeft = 0;
+
+function stopResendCooldown() {
+  if (resendTimer) clearInterval(resendTimer);
+  resendTimer = null;
+  resendLeft = 0;
+  const button = $('auth-resend');
+  if (!button) return;
+  button.disabled = false;
+  button.textContent = 'Отправить код ещё раз';
+}
+
+function startResendCooldown() {
+  stopResendCooldown();
+  resendLeft = 60;
+  const button = $('auth-resend');
+  button.disabled = true;
+  button.textContent = `Отправить код ещё раз (${resendLeft})`;
+  resendTimer = setInterval(() => {
+    resendLeft -= 1;
+    if (resendLeft <= 0) {
+      stopResendCooldown();
+      return;
+    }
+    button.disabled = true;
+    button.textContent = `Отправить код ещё раз (${resendLeft})`;
+  }, 1000);
+}
+
+function registrationProblem() {
+  const nickname = $('auth-nick').value.trim();
+  const email = $('auth-email').value.trim();
+  const password = $('auth-pass').value;
+  if (!NICK_RE.test(nickname) || !/[\p{L}\p{N}]/u.test(nickname)) {
+    return 'Ник: 2–40 букв, цифр, точек или пробелов';
+  }
+  if (!email || email.length > 254 || !EMAIL_RE.test(email)) return 'Укажите корректную почту';
+  if (password.length < 8 || password.length > 72) return 'Пароль должен быть от 8 до 72 символов';
+  if (/[\u0000-\u001F\u007F]/.test(password)) return 'Пароль содержит недопустимые символы';
+  return '';
+}
+
+function showCodeError(message) {
+  const error = $('auth-code-error');
+  error.hidden = !message;
+  error.textContent = message || '';
+}
+
+function openCodeScreen() {
+  const email = $('auth-email').value.trim();
+  $('auth-form').hidden = true;
+  $('auth-code-screen').hidden = false;
+  $('auth-code-sent').innerHTML = `Код отправлен на <strong>${esc(email)}</strong>`;
+  $('auth-code').value = '';
+  showCodeError('');
+  startResendCooldown();
+  $('auth-code').focus();
+}
+
+function backToAccountDetails() {
+  stopResendCooldown();
+  $('auth-code-screen').hidden = true;
+  $('auth-form').hidden = false;
+  $('auth-error').hidden = true;
+  showAuth('register');
+}
+
 function showAuth(mode) {
   state.authMode = mode || 'login';
   const register = state.authMode === 'register';
   $('auth-gate').hidden = false;
   $('shell').hidden = true;
+  $('auth-form').hidden = false;
+  $('auth-code-screen').hidden = true;
+  stopResendCooldown();
   $('tab-login').classList.toggle('active', !register);
   $('tab-register').classList.toggle('active', register);
   $('auth-email-field').hidden = !register;
-  $('auth-code-field').hidden = !register;
-  $('auth-code-btn').hidden = !register;
-  $('auth-note').hidden = !register;
-  $('auth-email').required = register;
-  $('auth-submit').textContent = register ? 'Создать аккаунт' : 'Войти';
+  $('auth-submit').textContent = register ? 'Далее' : 'Войти';
   $('auth-pass').setAttribute('autocomplete', register ? 'new-password' : 'current-password');
-  $('privacy-link').href = `${serverUrl()}/privacy-policy`;
+  const privacy = `${serverUrl()}/privacy-policy`;
+  $('privacy-link').href = privacy;
+  $('privacy-link-code').href = privacy;
   $('auth-error').hidden = true;
 }
 
 function hideAuth() {
+  stopResendCooldown();
   $('auth-gate').hidden = true;
+  $('auth-code-screen').hidden = true;
   $('shell').hidden = false;
 }
 
-async function requestEmailCode() {
+async function requestRegisterCode() {
+  return postJson('/api/auth/email-code', {
+    email: $('auth-email').value.trim(),
+    nickname: $('auth-nick').value.trim(),
+    password: $('auth-pass').value,
+    purpose: 'register',
+  });
+}
+
+async function goToCodeStep() {
   const error = $('auth-error');
   error.hidden = true;
+  const problem = registrationProblem();
+  if (problem) {
+    error.hidden = false;
+    error.textContent = problem;
+    return;
+  }
+  const button = $('auth-submit');
+  button.disabled = true;
   try {
-    await postJson('/api/auth/email-code', {
-      email: $('auth-email').value.trim(),
-      purpose: 'register',
-    });
-    $('auth-note').hidden = false;
-    $('auth-note').textContent = 'Код отправлен на почту. Он действует 10 минут и нужен один раз.';
+    await requestRegisterCode();
+    openCodeScreen();
   } catch (err) {
     error.hidden = false;
     error.textContent = err.message || 'Не удалось отправить код';
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function resendEmailCode() {
+  if ($('auth-resend').disabled) return;
+  showCodeError('');
+  $('auth-resend').disabled = true;
+  try {
+    await requestRegisterCode();
+    $('auth-code-sent').innerHTML = `Код отправлен на <strong>${esc($('auth-email').value.trim())}</strong>`;
+    startResendCooldown();
+  } catch (err) {
+    $('auth-resend').disabled = false;
+    showCodeError(err.message || 'Не удалось отправить код');
+  }
+}
+
+async function confirmRegistration(event) {
+  event.preventDefault();
+  showCodeError('');
+  const code = $('auth-code').value.replace(/\D/g, '');
+  if (!/^\d{6}$/.test(code)) {
+    showCodeError('Введите 6 цифр кода');
+    return;
+  }
+  const button = $('auth-confirm');
+  button.disabled = true;
+  try {
+    const data = await postJson('/api/auth/register', {
+      nickname: $('auth-nick').value.trim(),
+      password: $('auth-pass').value,
+      email: $('auth-email').value.trim(),
+      code,
+    });
+    state.account = data.account;
+    state.settings.authToken = data.token;
+    state.settings.nickname = data.account.nickname;
+    state.settings.guest = false;
+    await bridge.setSettings(state.settings);
+    $('auth-pass').value = '';
+    $('auth-code').value = '';
+    await enterApp();
+  } catch (err) {
+    showCodeError(err.message || 'Не удалось создать аккаунт');
+  } finally {
+    button.disabled = false;
   }
 }
 
 async function submitAuth(event) {
   event.preventDefault();
+  if (state.authMode === 'register') {
+    await goToCodeStep();
+    return;
+  }
   const error = $('auth-error');
   error.hidden = true;
-  const register = state.authMode === 'register';
-  const path = register ? '/api/auth/register' : '/api/auth/login';
-  const body = {
-    nickname: $('auth-nick').value.trim(),
-    password: $('auth-pass').value,
-  };
-  if (register) {
-    body.email = $('auth-email').value.trim();
-    body.code = $('auth-code').value.trim();
+  const nickname = $('auth-nick').value.trim();
+  const password = $('auth-pass').value;
+  if (!nickname || !password) {
+    error.hidden = false;
+    error.textContent = 'Укажите ник и пароль';
+    return;
   }
   try {
-    const data = await postJson(path, body);
+    const data = await postJson('/api/auth/login', { nickname, password });
     state.account = data.account;
     state.settings.authToken = data.token;
     state.settings.nickname = data.account.nickname;

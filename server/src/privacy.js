@@ -32,8 +32,8 @@ export function privacyPolicyHtml() {
     </ul>
 
     <h2>Как используется почта</h2>
-    <p>Адрес электронной почты используется только для транзакционных кодов подтверждения. Мы не делаем рассылок, не продаём адрес и не передаём его третьим лицам для рекламы или спама. Письмо с кодом уходит с почтового ящика, настроенного на сервере, через Gmail (SMTP). Если Gmail не задан, письмо может доставить Resend — только чтобы код дошёл до вас, и ни для чего другого.</p>
-    <p class="en">Your email is used only for transactional confirmation codes. We do not send newsletters or spam, and we do not sell or share the address with third parties for marketing. The code is sent from the mailbox configured on the server through Gmail (SMTP). If Gmail is not configured, Resend may deliver it, and only so the code can reach you.</p>
+    <p>Адрес электронной почты используется только для транзакционных кодов подтверждения. Мы не делаем рассылок, не продаём адрес и не передаём его третьим лицам для рекламы или спама. Письмо с кодом уходит по HTTPS: через вебхук, Brevo или Resend. Если эти каналы не заданы, письмо может уйти через Gmail (SMTP) — только чтобы код дошёл до вас, и ни для чего другого.</p>
+    <p class="en">Your email is used only for transactional confirmation codes. We do not send newsletters or spam, and we do not sell or share the address with third parties for marketing. The code is sent over HTTPS via a webhook, Brevo, or Resend. If those are not configured, Gmail (SMTP) may deliver it, and only so the code can reach you.</p>
 
     <h2>Срок кода</h2>
     <p>Код действует 10 минут и принимается один раз. После этого он становится недействительным.</p>

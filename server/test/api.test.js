@@ -868,7 +868,7 @@ test('privacy page, upload auth and Resend confirmation codes', async () => {
   }
 });
 
-test('Gmail SMTP sends the code and takes priority over Resend', async () => {
+test('Gmail SMTP sends the code when no HTTPS transport is configured', async () => {
   const parsed = mailSettings({
     SMTP_USER: ' example@gmail.com ',
     SMTP_PASS: 'abcd efgh ijkl mnop',
@@ -881,7 +881,11 @@ test('Gmail SMTP sends the code and takes priority over Resend', async () => {
   assert.equal(parsed.smtp.host, 'smtp.gmail.com');
   assert.equal(parsed.smtp.port, 465);
   assert.equal(parsed.smtp.fromName, 'МяуТап');
-  assert.equal(mailChannel(parsed), 'Gmail SMTP');
+  assert.equal(mailChannel(parsed), 'Resend API');
+  assert.equal(mailChannel(mailSettings({
+    SMTP_USER: 'example@gmail.com',
+    SMTP_PASS: 'abcdefghijklmnop',
+  })), 'Gmail SMTP');
   assert.deepEqual(mailWarnings(parsed), []);
 
   const starTls = mailSettings({ SMTP_USER: 'a@gmail.com', SMTP_PASS: 'x', SMTP_PORT: '587' });
@@ -891,11 +895,11 @@ test('Gmail SMTP sends the code and takes priority over Resend', async () => {
   let fetched = 0;
   const smtp = createMailer({
     smtp: { user: 'example@gmail.com', pass: 'abcd efgh ijkl mnop', port: 465, fromName: 'МяуТап' },
-    apiKey: 're_should_not_run',
-    from: 'МяуТап <onboarding@resend.dev>',
+    apiKey: '',
+    from: '',
   }, async () => {
     fetched += 1;
-    throw new Error('Resend не должен вызываться, пока задан SMTP');
+    throw new Error('HTTPS не должен вызываться, пока задан только SMTP');
   }, (options) => {
     transports.push(options);
     return {
@@ -946,6 +950,238 @@ test('Gmail SMTP sends the code and takes priority over Resend', async () => {
   assert.match(logs.join('\n'), /SMTP_USER/);
   assert.match(logs.join('\n'), /SMTP_PASS/);
   assert.match(logs.join('\n'), /RESEND_API_KEY/);
-  assert.equal(mailChannel({ apiKey: 're_only' }), 'Resend');
+  assert.equal(mailChannel({ apiKey: 're_only' }), 'Resend API');
   assert.match(mailWarnings({ smtp: { user: 'a@gmail.com', pass: '' }, apiKey: 're_only' }).join('\n'), /SMTP_PASS/);
+});
+
+test('HTTPS webhook and Brevo send the code before Resend and SMTP', async () => {
+  const webhookSettings = mailSettings({
+    MAIL_WEBHOOK_URL: ' https://script.google.com/macros/s/abc/exec ',
+    MAIL_WEBHOOK_SECRET: ' top-secret ',
+    MAIL_FROM_NAME: '',
+    BREVO_API_KEY: 'xkeysib-test',
+    BREVO_FROM_EMAIL: 'brevo@meowtap.test',
+    RESEND_API_KEY: 're_test',
+    SMTP_USER: 'example@gmail.com',
+    SMTP_PASS: 'secret',
+  });
+  assert.equal(webhookSettings.webhook.url, 'https://script.google.com/macros/s/abc/exec');
+  assert.equal(webhookSettings.webhook.secret, 'top-secret');
+  assert.equal(webhookSettings.webhook.fromName, 'МяуТап');
+  assert.equal(mailChannel(webhookSettings), 'HTTPS Webhook');
+
+  const calls = [];
+  const mailer = createMailer(webhookSettings, async (url, init) => {
+    calls.push({ url, init });
+    const body = JSON.parse(init.body);
+    if (body.to === 'bad@example.com') {
+      return { ok: true, status: 200, text: async () => '{"error":"quota"}' };
+    }
+    return { ok: true, status: 200, text: async () => '{"ok":true}' };
+  });
+  await mailer.sendCode({ to: 'person@example.com', code: '123456', purpose: 'register' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, webhookSettings.webhook.url);
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.redirect, 'follow');
+  const sent = JSON.parse(calls[0].init.body);
+  assert.equal(sent.secret, 'top-secret');
+  assert.equal(sent.to, 'person@example.com');
+  assert.equal(sent.subject, 'Код подтверждения МяуТап');
+  assert.equal(sent.fromName, 'МяуТап');
+  assert.match(sent.text, /123456/);
+  assert.match(sent.html, /123456/);
+
+  const plain = createMailer(webhookSettings, async () => ({
+    ok: true,
+    status: 200,
+    text: async () => '{"result":"sent"}',
+  }));
+  await plain.sendCode({ to: 'person@example.com', code: '222222', purpose: 'login' });
+
+  const logs = [];
+  const original = console.error;
+  console.error = (...args) => logs.push(args.join(' '));
+  try {
+    await assert.rejects(
+      () => mailer.sendCode({ to: 'bad@example.com', code: '333333', purpose: 'register' }),
+      (err) => err.code === 'MAIL_FAILED',
+    );
+  } finally {
+    console.error = original;
+  }
+  assert.match(logs.join('\n'), /статус 200/);
+  assert.match(logs.join('\n'), /quota/);
+
+  const brevoSettings = mailSettings({
+    BREVO_API_KEY: 'xkeysib-test',
+    BREVO_FROM_NAME: '',
+    SMTP_USER: ' fallback@gmail.com ',
+    SMTP_PASS: 'secret',
+    RESEND_API_KEY: 're_test',
+  });
+  assert.equal(mailChannel(brevoSettings), 'Brevo API');
+  assert.equal(brevoSettings.brevo.fromEmail, 'fallback@gmail.com');
+  assert.equal(brevoSettings.brevo.fromName, 'МяуТап');
+  const brevoCalls = [];
+  const brevo = createMailer(brevoSettings, async (url, init) => {
+    brevoCalls.push({ url, init });
+    return { ok: true, status: 201, text: async () => '{"messageId":"<brevo>"}' };
+  });
+  await brevo.sendCode({ to: 'person@example.com', code: '654321', purpose: 'login' });
+  assert.equal(brevoCalls.length, 1);
+  assert.equal(brevoCalls[0].url, 'https://api.brevo.com/v3/smtp/email');
+  assert.equal(brevoCalls[0].init.headers['api-key'], 'xkeysib-test');
+  const brevoBody = JSON.parse(brevoCalls[0].init.body);
+  assert.deepEqual(brevoBody.sender, { name: 'МяуТап', email: 'fallback@gmail.com' });
+  assert.deepEqual(brevoBody.to, [{ email: 'person@example.com' }]);
+  assert.equal(brevoBody.subject, 'Код для входа в МяуТап');
+  assert.match(brevoBody.textContent, /654321/);
+  assert.match(brevoBody.htmlContent, /654321/);
+
+  const resendOverSmtp = [];
+  let smtpBuilt = 0;
+  const resend = createMailer({
+    apiKey: 're_test',
+    from: 'МяуТап <codes@meowtap.test>',
+    smtp: { user: 'example@gmail.com', pass: 'secret' },
+  }, async (url) => {
+    resendOverSmtp.push(url);
+    return { ok: true, status: 200, json: async () => ({ id: 'email_https' }), text: async () => '' };
+  }, () => {
+    smtpBuilt += 1;
+    throw new Error('SMTP не должен вызываться, пока задан Resend');
+  });
+  await resend.sendCode({ to: 'person@example.com', code: '111111', purpose: 'register' });
+  assert.deepEqual(resendOverSmtp, ['https://api.resend.com/emails']);
+  assert.equal(smtpBuilt, 0);
+  assert.equal(mailChannel({ apiKey: 're_test', smtp: { user: 'a@gmail.com', pass: 'secret' } }), 'Resend API');
+
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString();
+      if (req.url === '/exec') {
+        res.writeHead(302, { Location: '/done' });
+        res.end();
+        return;
+      }
+      let payload = {};
+      try { payload = JSON.parse(raw); } catch { payload = {}; }
+      const delivered = req.method === 'POST' && payload.secret === 's' && String(payload.text || '').includes('123456');
+      res.writeHead(delivered ? 200 : 400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(delivered ? { ok: true } : { error: 'missing body', method: req.method }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = server.address().port;
+    const redirected = createMailer({
+      webhook: { url: `http://127.0.0.1:${port}/exec`, secret: 's', fromName: 'МяуТап' },
+      apiKey: 're_should_not_run',
+      smtp: { user: 'example@gmail.com', pass: 'secret' },
+    });
+    await redirected.sendCode({ to: 'person@example.com', code: '123456', purpose: 'register' });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('registration checks email and nickname before sending a code', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'meowtap-steps-'));
+  const mailer = testMailer();
+  const { app } = await createApp({ config: diskConfig(dir, { uploadKey: '' }), mailer });
+  const server = await listen(app);
+  try {
+    await registerAccount(server.base, mailer, {
+      nickname: 'Маша',
+      email: 'masha@example.com',
+    });
+    const before = mailer.messages.length;
+
+    const dupEmail = await fetch(`${server.base}/api/auth/email-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'masha@example.com',
+        nickname: 'Другой',
+        password: 'night-cat',
+        purpose: 'register',
+      }),
+    });
+    const dupEmailBody = await dupEmail.json();
+    assert.equal(dupEmail.status, 409, JSON.stringify(dupEmailBody));
+    assert.match(dupEmailBody.error, /почт/);
+    assert.equal(mailer.messages.length, before);
+
+    const dupNick = await fetch(`${server.base}/api/auth/email-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'new@example.com',
+        nickname: 'маша',
+        password: 'night-cat',
+        purpose: 'register',
+      }),
+    });
+    const dupNickBody = await dupNick.json();
+    assert.equal(dupNick.status, 409, JSON.stringify(dupNickBody));
+    assert.match(dupNickBody.error, /ник/);
+    assert.equal(mailer.messages.length, before);
+
+    const badPassword = await fetch(`${server.base}/api/auth/email-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'new@example.com',
+        nickname: 'Новый',
+        password: 'short',
+        purpose: 'register',
+      }),
+    });
+    const badPasswordBody = await badPassword.json();
+    assert.equal(badPassword.status, 400, JSON.stringify(badPasswordBody));
+    assert.match(badPasswordBody.error, /Пароль/);
+    assert.equal(mailer.messages.length, before);
+
+    const asked = await fetch(`${server.base}/api/auth/email-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: 'new@example.com',
+        nickname: 'Новый',
+        password: 'night-cat',
+        purpose: 'register',
+      }),
+    });
+    const askedBody = await asked.json();
+    assert.equal(asked.status, 200, JSON.stringify(askedBody));
+    assert.equal(askedBody.ok, true);
+    assert.equal(mailer.messages.length, before + 1);
+    assert.equal(mailer.messages.at(-1).to, 'new@example.com');
+    assert.match(mailer.messages.at(-1).code, /^\d{6}$/);
+
+    const created = await fetch(`${server.base}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        nickname: 'Новый',
+        password: 'night-cat',
+        email: 'new@example.com',
+        code: mailer.messages.at(-1).code,
+      }),
+    });
+    const createdBody = await created.json();
+    assert.equal(created.status, 201, JSON.stringify(createdBody));
+    assert.equal(createdBody.account.nickname, 'Новый');
+    assert.equal(createdBody.account.email, 'new@example.com');
+    assert.match(createdBody.token, /^[a-f0-9]{64}$/i);
+    const me = await fetch(`${server.base}/api/me`, {
+      headers: { authorization: `Bearer ${createdBody.token}` },
+    });
+    assert.equal(me.status, 200);
+  } finally {
+    await server.close();
+  }
 });

@@ -1083,10 +1083,25 @@ textarea {
   font-size: 42px;
 }
 
-#privacy-link {
+#privacy-link,
+#privacy-link-code {
   align-self: center;
   color: var(--muted);
   font-size: 13px;
+}
+
+.auth-sent {
+  margin: 2px 0 4px;
+  text-align: center;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.auth-sent strong {
+  color: #fff;
+  font-weight: 700;
+  word-break: break-all;
 }
 
 #auth-code {
