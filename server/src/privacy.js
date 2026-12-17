@@ -7,19 +7,19 @@ export function privacyPolicyHtml() {
   <title>Политика конфиденциальности — МяуТап</title>
   <style>
     :root { color-scheme: dark; }
-    body { margin: 0; background: #090a0d; color: #f6f3ee; font: 16px/1.55 "Segoe UI", sans-serif; }
+    body { margin: 0; background: #101010; color: #f3f3f3; font: 16px/1.55 Manrope, "Segoe UI", sans-serif; }
     main { max-width: 720px; margin: 0 auto; padding: 48px 20px 72px; }
     h1 { font-size: 32px; letter-spacing: -0.03em; margin: 0 0 8px; }
     h2 { font-size: 20px; margin: 32px 0 8px; }
-    p, li { color: #d9d3cb; }
+    p, li { color: #d0d0d0; }
     a { color: #fff; }
-    .en { color: #a39e96; }
+    .en { color: #8d8d8d; }
   </style>
 </head>
 <body>
   <main>
     <h1>Политика конфиденциальности</h1>
-    <p>МяуТап (MeowTap) 1.3.0</p>
+    <p>МяуТап (MeowTap) 1.3.1</p>
     <p class="en">Privacy policy for MeowTap.</p>
 
     <h2>Какие данные мы храним</h2>

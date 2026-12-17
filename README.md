@@ -142,8 +142,8 @@ npm run dist
 
 `npm start` открывает программу. `npm run dist` собирает два файла в `desktop/dist`:
 
-- `MeowTap-Setup-1.3.0.exe` — установщик NSIS. Мастер на русском, папку установки можно сменить.
-- `MeowTap-1.3.0-Portable.exe` — один файл, запускается без установки.
+- `MeowTap-Setup-1.3.1.exe` — установщик NSIS. Мастер на русском, папку установки можно сменить.
+- `MeowTap-1.3.1-Portable.exe` — один файл, запускается без установки.
 
 Нужны Node.js 20 или новее и интернет: electron-builder скачает Electron для Windows. Знак МяуТап — белая лапа с присланного логотипа на чёрном фоне. Сборка: `scripts/make-paw.py` из `desktop/assets/paw-source.jpg`. Готовые файлы: `desktop/assets/icon.png` и `desktop/assets/icon.ico` (16, 24, 32, 48, 64, 128 и 256 пикселей).
 
@@ -155,7 +155,7 @@ npm ci
 npx electron-builder --win portable --x64
 ```
 
-Файл появится в `desktop/dist/MeowTap-1.3.0-Portable.exe`. Установщик NSIS на Linux electron-builder дособирает через Wine: он запускает промежуточный установщик, чтобы вложить программу удаления. Если команда `wine` в системе не запускает программы Windows, эта фаза обрывается. На Windows Wine не нужен, `npm run dist` собирает оба файла.
+Файл появится в `desktop/dist/MeowTap-1.3.1-Portable.exe`. Установщик NSIS на Linux electron-builder дособирает через Wine: он запускает промежуточный установщик, чтобы вложить программу удаления. Если команда `wine` в системе не запускает программы Windows, эта фаза обрывается. На Windows Wine не нужен, `npm run dist` собирает оба файла.
 
 ## Переменные окружения
 
