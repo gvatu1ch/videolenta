@@ -3,9 +3,12 @@
 # Этот диск пропадает при перезапуске. Чтобы файлы жили дольше, задайте
 # STORAGE_BACKEND=s3 и S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
 # (Cloudflare R2). Пока UPLOAD_KEY не задан, ключ загрузки не нужен.
-# Загрузка видео всё равно требует аккаунт. Коды на почту: сначала Gmail SMTP
-# (SMTP_USER и SMTP_PASS; SMTP_HOST, SMTP_PORT и SMTP_FROM_NAME необязательны),
-# иначе Resend (RESEND_API_KEY, RESEND_FROM_EMAIL необязателен).
+# Загрузка видео всё равно требует аккаунт. Коды на почту идут по HTTPS,
+# потому что бесплатный Render блокирует исходящие порты 25/465/587:
+# MAIL_WEBHOOK_URL (и необязательные MAIL_WEBHOOK_SECRET, MAIL_FROM_NAME),
+# иначе BREVO_API_KEY (BREVO_FROM_EMAIL или SMTP_USER, BREVO_FROM_NAME),
+# иначе RESEND_API_KEY (RESEND_FROM_EMAIL необязателен),
+# иначе Gmail SMTP (SMTP_USER и SMTP_PASS).
 
 services:
   - type: web

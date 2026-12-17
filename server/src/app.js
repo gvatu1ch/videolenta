@@ -5,7 +5,7 @@ import Busboy from 'busboy';
 import { loadConfig, resolveStorage, storageProblems } from './config.js';
 import { createStorage } from './storage/index.js';
 import { createMeta, nickKey } from './meta.js';
-import { createSocial, normalizeEmail } from './social.js';
+import { createSocial, normalizeEmail, validateNick, validatePassword } from './social.js';
 import { createMailer } from './mail.js';
 import { privacyPolicyHtml } from './privacy.js';
 import { createRateLimiter } from './ratelimit.js';
@@ -820,12 +820,25 @@ export async function createApp(options = {}) {
     const purpose = req.body?.purpose === 'login' ? 'login' : req.body?.purpose === 'register' ? 'register' : '';
     if (!email) return res.status(400).json({ error: 'Укажите корректную почту' });
     if (!purpose) return res.status(400).json({ error: 'Укажите, для регистрации это или для входа' });
+    let nickname = '';
+    if (purpose === 'register' && req.body && Object.prototype.hasOwnProperty.call(req.body, 'nickname')) {
+      const nick = validateNick(req.body.nickname);
+      if (nick.error) return res.status(400).json({ error: nick.error });
+      nickname = nick.nickname;
+    }
+    if (purpose === 'register' && req.body && Object.prototype.hasOwnProperty.call(req.body, 'password')) {
+      const passwordError = validatePassword(req.body.password);
+      if (passwordError) return res.status(400).json({ error: passwordError });
+    }
     if (!registerLimiter.allow(`${req.ip || 'unknown'}:${email}`)) {
       return res.status(429).json({ error: 'Слишком много писем. Подождите и попробуйте снова.' });
     }
     try {
       if (purpose === 'register' && await social.emailTaken(email)) {
         return res.status(409).json({ error: 'Эта почта уже зарегистрирована' });
+      }
+      if (purpose === 'register' && nickname && await social.nickTaken(nickname)) {
+        return res.status(409).json({ error: 'Этот ник уже занят' });
       }
       if (purpose === 'login' && !(await social.accountByEmail(email))) {
         return res.json({ ok: true, expiresIn: Math.round((config.mail?.codeTtlMs || 600000) / 1000) });

@@ -168,6 +168,11 @@ export function createSocial(storage, meta) {
       return list.some((account) => account.email === email);
     },
 
+    async nickTaken(nickname) {
+      if (await accountByNick(nickname)) return true;
+      return Boolean(await meta.profileByNickname(nickname));
+    },
+
     async accountByEmail(email) {
       const list = await accounts();
       const found = list.find((account) => account.email === email);
