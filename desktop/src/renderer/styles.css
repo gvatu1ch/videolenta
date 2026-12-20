@@ -207,7 +207,16 @@ button { cursor: pointer; }
 .screen-scroll {
   overflow: auto;
   padding: 14px 20px 32px;
-  scroll-padding-top: 76px;
+}
+
+#screen-grid :is(.card, .card-author, button, input, textarea, select, [tabindex]),
+#screen-settings :is(button, input, textarea, select, [tabindex], .swatch, .check-row) {
+  scroll-margin-top: 76px;
+}
+
+#screen-grid .head :is(button, input, textarea, select, [tabindex]),
+#screen-settings .head :is(button, input, textarea, select, [tabindex]) {
+  scroll-margin-top: 0;
 }
 
 .head {
@@ -683,7 +692,12 @@ progress::-moz-progress-bar {
   .search input { width: 100%; min-width: 0; }
   h1 { font-size: 32px; }
   .head h1 { font-size: 22px; }
-  .screen-scroll { scroll-padding-top: 120px; }
+  #screen-grid :is(.card, .card-author, button, input, textarea, select, [tabindex]) {
+    scroll-margin-top: 120px;
+  }
+  #screen-grid .head :is(button, input, textarea, select, [tabindex]) {
+    scroll-margin-top: 0;
+  }
 }
 
 .reel-modes {
