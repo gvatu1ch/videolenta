@@ -207,6 +207,7 @@ button { cursor: pointer; }
 .screen-scroll {
   overflow: auto;
   padding: 14px 20px 32px;
+  scroll-padding-top: 76px;
 }
 
 .head {
@@ -682,6 +683,7 @@ progress::-moz-progress-bar {
   .search input { width: 100%; min-width: 0; }
   h1 { font-size: 32px; }
   .head h1 { font-size: 22px; }
+  .screen-scroll { scroll-padding-top: 120px; }
 }
 
 .reel-modes {
