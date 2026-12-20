@@ -270,6 +270,20 @@ function visibleVideos() {
     `${video.title} ${video.nickname}`.toLocaleLowerCase('ru').includes(query));
 }
 
+function keepSearchVisible() {
+  const wrap = $('search-wrap');
+  const input = $('search');
+  if (wrap) {
+    wrap.hidden = false;
+    wrap.removeAttribute('hidden');
+  }
+  if (input) {
+    input.hidden = false;
+    input.removeAttribute('hidden');
+    if (input.value !== state.query) input.value = state.query;
+  }
+}
+
 function reelList() {
   const base = state.reelScope || state.videos;
   if (state.feedMode === 'foryou') {
@@ -1294,6 +1308,14 @@ function wire() {
   $('search').addEventListener('input', (event) => {
     state.query = event.target.value;
     renderGrid();
+  });
+  document.querySelectorAll('.head').forEach((head) => {
+    const holdSearch = (event) => {
+      if (event.target.closest('input, button, a, textarea, select')) return;
+      keepSearchVisible();
+    };
+    head.addEventListener('pointerdown', holdSearch);
+    head.addEventListener('click', holdSearch);
   });
   $('grid').addEventListener('click', (event) => {
     const author = event.target.closest('.card-author');

@@ -206,20 +206,35 @@ button { cursor: pointer; }
 
 .screen-scroll {
   overflow: auto;
-  padding: 28px 32px 48px;
+  padding: 14px 20px 32px;
+}
+
+#screen-grid :is(.card, .card-author, button, input, textarea, select, [tabindex]),
+#screen-settings :is(button, input, textarea, select, [tabindex], .swatch, .check-row) {
+  scroll-margin-top: 76px;
+}
+
+#screen-grid .head :is(button, input, textarea, select, [tabindex]),
+#screen-settings .head :is(button, input, textarea, select, [tabindex]) {
+  scroll-margin-top: 0;
 }
 
 .head {
   display: flex;
   justify-content: space-between;
-  align-items: flex-end;
-  gap: 24px;
+  align-items: center;
+  gap: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 2px 0 10px;
+  background: #101010;
 }
 
 .eyebrow {
-  margin: 0 0 6px;
+  margin: 0 0 2px;
   color: var(--accent-2);
-  font-size: 12px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
 }
@@ -228,32 +243,45 @@ h1, h2 { font-family: var(--display); font-weight: 560; letter-spacing: -0.03em;
 
 h1 { margin: 0; font-size: 40px; }
 
+.head h1 { font-size: 26px; }
+
 .head-tools {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex: none;
+  min-width: 0;
+}
+
+.head .btn {
+  padding: 8px 14px;
 }
 
 .search {
   position: relative;
-  display: flex;
+  display: flex !important;
   align-items: center;
+  visibility: visible !important;
+  flex: 1 1 auto;
+  min-width: 180px;
 }
 
 .search svg {
   position: absolute;
-  left: 14px;
-  width: 18px;
-  height: 18px;
+  left: 12px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: var(--faint);
   stroke-width: 1.7;
   stroke-linecap: round;
+  pointer-events: none;
 }
 
 .search input {
-  width: min(360px, 42vw);
-  padding: 12px 14px 12px 40px;
+  width: min(280px, 36vw);
+  min-width: 160px;
+  padding: 8px 12px 8px 34px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.03);
@@ -313,7 +341,7 @@ input:focus-visible {
 }
 
 .count {
-  margin: 18px 0 14px;
+  margin: 10px 0 12px;
   color: var(--muted);
   min-height: 1.2em;
 }
@@ -659,8 +687,17 @@ progress::-moz-progress-bar {
 
 @media (max-width: 860px) {
   .head { flex-direction: column; align-items: stretch; }
-  .search input { width: 100%; }
+  .head-tools { width: 100%; }
+  .search { min-width: 0; width: 100%; }
+  .search input { width: 100%; min-width: 0; }
   h1 { font-size: 32px; }
+  .head h1 { font-size: 22px; }
+  #screen-grid :is(.card, .card-author, button, input, textarea, select, [tabindex]) {
+    scroll-margin-top: 120px;
+  }
+  #screen-grid .head :is(button, input, textarea, select, [tabindex]) {
+    scroll-margin-top: 0;
+  }
 }
 
 .reel-modes {
